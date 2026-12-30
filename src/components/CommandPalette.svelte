@@ -26,7 +26,7 @@
   let inputEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
 
-  // Warm up search index gently in background after mount so Ctrl+K is instant (0ms)
+  // Build search index strictly on demand (when Ctrl+K is first opened) to keep idle startup RAM minimal
   let indexStarted = false;
   function ensureIndex() {
     if (indexStarted) return;
@@ -42,11 +42,6 @@
       });
     });
   }
-
-  $effect(() => {
-    const timer = setTimeout(ensureIndex, 450);
-    return () => clearTimeout(timer);
-  });
 
   $effect(() => {
     if (reader.paletteOpen) {

@@ -7,7 +7,11 @@
   } from '../lib/data';
   import { directionalPop, scrimFade } from '../lib/motion';
   import { reader } from '../lib/state.svelte';
-  import { ensureTajweedFont, getTajweedFontFamily } from '../lib/tajweed-font';
+  import {
+    ensureTajweedFont,
+    getTajweedDarkPaletteName,
+    getTajweedFontFamily,
+  } from '../lib/tajweed-font';
   import { tooltip } from '../lib/tooltip';
   import type { MetaData } from '../lib/types';
   import Icon from './Icon.svelte';
@@ -185,10 +189,9 @@
         {#if useV4Font}
           <div
             class="arabic-text qcf-v4"
-            class:is-dark={reader.resolvedTheme === 'dark'}
             dir="rtl"
             lang="ar"
-            style={`font-family: ${v4FontFamily};`}
+            style={`font-family: ${v4FontFamily}; font-palette: ${reader.resolvedTheme === 'dark' ? getTajweedDarkPaletteName(v4FontPage) : 'normal'};`}
           >
             {v2Glyphs()}
           </div>
@@ -348,11 +351,6 @@
   .arabic-text.qcf-v4 {
     font-size: calc(34px * var(--mfs, 1));
     line-height: 2.05;
-    font-palette: normal;
-  }
-
-  .arabic-text.qcf-v4.is-dark {
-    font-palette: dark;
   }
 
   .divider {

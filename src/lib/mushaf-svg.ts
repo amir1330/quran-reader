@@ -3,7 +3,7 @@
  * with an in-memory LRU cache and neighbor preloading for 0ms page turns.
  */
 
-const MAX_CACHE = 24;
+const MAX_CACHE = 8;
 const cache = new Map<number, string>();
 const inflight = new Map<number, Promise<string>>();
 
