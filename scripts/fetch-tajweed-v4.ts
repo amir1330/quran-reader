@@ -41,7 +41,7 @@ async function main() {
         let apiPage = 1;
         while (true) {
           const data = await fetchRetry(
-            `${API}/verses/by_page/${p}?words=true&per_page=50&page=${apiPage}&word_fields=code_v2`
+            `${API}/verses/by_page/${p}?words=true&per_page=50&page=${apiPage}&word_fields=code_v2,v2_page`
           );
           verses.push(...data.verses);
           if (!data.pagination?.next_page) break;
@@ -52,11 +52,13 @@ async function main() {
     );
     for (const { p, verses } of results) {
       for (const v of verses) {
-        const glyphs = (v.words as any[])
+        const words = (v.words as any[]) ?? [];
+        const glyphs = words
           .map((w) => w.code_v2 as string)
           .filter(Boolean)
           .join(' ');
-        if (glyphs) codes[v.verse_key as string] = [p, glyphs];
+        const fontPage = Number(words[0]?.v2_page ?? v.v2_page ?? p);
+        if (glyphs) codes[v.verse_key as string] = [fontPage, glyphs];
       }
     }
     if (start === 1 || end % 120 < PAGE_BATCH || end === 604) {
