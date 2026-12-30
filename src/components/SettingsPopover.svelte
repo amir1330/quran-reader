@@ -24,6 +24,8 @@
 <svelte:window onpointerdown={onWindowPointerDown} />
 
 {#if reader.settingsOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+  <div class="settings-scrim" onclick={() => (reader.settingsOpen = false)}></div>
   <div
     class="settings-popover"
     role="dialog"
@@ -31,6 +33,7 @@
     data-settings-root
     transition:directionalPop={{ duration: 165, origin: 'top right', x: 5, y: -7, startScale: 0.94 }}
   >
+    <div class="sheet-handle" aria-hidden="true"><span></span></div>
     <div class="group">
       <div class="label">Тема</div>
       <div class="segmented three">
@@ -343,5 +346,73 @@
     background: var(--accent-bg);
     color: var(--accent);
     font-weight: 500;
+  }
+
+  .settings-scrim,
+  .sheet-handle {
+    display: none;
+  }
+
+  /* Native-style mobile bottom sheet (<= 720px) */
+  @media (max-width: 720px) {
+    .settings-scrim {
+      display: block;
+      position: fixed;
+      inset: 0;
+      z-index: 70;
+      background: var(--scrim);
+    }
+
+    .settings-popover {
+      top: auto;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      width: 100%;
+      border-radius: 20px 20px 0 0;
+      border-left: none;
+      border-right: none;
+      border-bottom: none;
+      padding: 10px 18px 24px;
+      gap: 13px;
+    }
+
+    .sheet-handle {
+      display: flex;
+      justify-content: center;
+      padding: 2px 0 4px;
+    }
+
+    .sheet-handle span {
+      width: 36px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--edge);
+    }
+
+    .seg-btn {
+      height: 40px;
+      font-size: 13.5px;
+    }
+
+    .zoom-chip {
+      height: 38px;
+      font-size: 13px;
+    }
+
+    .action-row {
+      height: 44px;
+      font-size: 14px;
+    }
+
+    .action-row kbd,
+    .kbd-hint {
+      display: none;
+    }
+
+    .source-row {
+      padding: 11px 10px;
+      font-size: 14px;
+    }
   }
 </style>

@@ -95,6 +95,165 @@
     }
   }
 
+  // ---- Native Mobile Touch Gestures (1-finger RTL swipe, 2-finger pinch-zoom, 1-finger pan when zoomed, double-tap) ----
+  let touchMode: 'none' | 'swipe' | 'pan' | 'pinch' = 'none';
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchStartTime = 0;
+  let touchLastX = 0;
+  let touchLastY = 0;
+  let touchPinchStartDist = 0;
+  let touchPinchStartZoom = 1;
+  let touchLiveZoom = 1;
+  let touchLivePanX = 0;
+  let touchLivePanY = 0;
+  let lastTapAt = 0;
+
+  function onViewportTouchStart(e: TouchEvent) {
+    if (reader.activeAyah || reader.paletteOpen || reader.settingsOpen || reader.sidebarOpen) {
+      touchMode = 'none';
+      return;
+    }
+    if (e.touches.length === 2) {
+      e.preventDefault();
+      touchMode = 'pinch';
+      isGesturing = true;
+      smoothTransform = false;
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      touchPinchStartDist = Math.max(20, Math.hypot(dx, dy));
+      touchPinchStartZoom = reader.zoom;
+      touchLiveZoom = reader.zoom;
+      touchLivePanX = panX;
+      touchLivePanY = panY;
+      touchLastX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      touchLastY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+    } else if (e.touches.length === 1) {
+      const t = e.touches[0];
+      touchStartX = t.clientX;
+      touchStartY = t.clientY;
+      touchLastX = t.clientX;
+      touchLastY = t.clientY;
+      touchStartTime = Date.now();
+      touchLiveZoom = reader.zoom;
+      touchLivePanX = panX;
+      touchLivePanY = panY;
+      touchMode = reader.zoom > 1.02 ? 'pan' : 'swipe';
+    }
+  }
+
+  function onViewportTouchMove(e: TouchEvent) {
+    if (touchMode === 'pinch' && e.touches.length === 2) {
+      e.preventDefault();
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      const nextZoom = Math.max(0.85, Math.min(3.0, touchPinchStartZoom * (dist / touchPinchStartDist)));
+      const [nx, ny] = clampPan(
+        touchLivePanX + (midX - touchLastX),
+        touchLivePanY + (midY - touchLastY),
+        nextZoom
+      );
+      touchLiveZoom = nextZoom;
+      touchLivePanX = nx;
+      touchLivePanY = ny;
+      touchLastX = midX;
+      touchLastY = midY;
+      applyTransformDom(touchLiveZoom, touchLivePanX, touchLivePanY);
+      return;
+    }
+
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+
+    if (touchMode === 'pan') {
+      e.preventDefault();
+      isGesturing = true;
+      smoothTransform = false;
+      const [nx, ny] = clampPan(
+        touchLivePanX + (t.clientX - touchLastX),
+        touchLivePanY + (t.clientY - touchLastY),
+        touchLiveZoom
+      );
+      touchLivePanX = nx;
+      touchLivePanY = ny;
+      touchLastX = t.clientX;
+      touchLastY = t.clientY;
+      applyTransformDom(touchLiveZoom, touchLivePanX, touchLivePanY);
+    } else if (touchMode === 'swipe') {
+      const dx = t.clientX - touchStartX;
+      const dy = t.clientY - touchStartY;
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        e.preventDefault();
+        isGesturing = true;
+        smoothTransform = false;
+        // Subtle damped drag feedback so swiping feels tactile and immediate
+        applyTransformDom(1, dx * 0.35, 0);
+      }
+    }
+  }
+
+  function onViewportTouchEnd(e: TouchEvent) {
+    if (touchMode === 'pinch') {
+      if (e.touches.length < 2) {
+        const finalZ = Math.abs(touchLiveZoom - 1) < 0.04 ? 1 : Number(touchLiveZoom.toFixed(3));
+        const [fx, fy] = clampPan(touchLivePanX, touchLivePanY, finalZ);
+        panX = fx;
+        panY = fy;
+        reader.setZoom(finalZ);
+        isGesturing = false;
+        applyTransformDom(finalZ, fx, fy);
+        touchMode = 'none';
+      }
+      return;
+    }
+
+    if (touchMode === 'pan') {
+      panX = touchLivePanX;
+      panY = touchLivePanY;
+      isGesturing = false;
+      applyTransformDom(touchLiveZoom, panX, panY);
+      touchMode = 'none';
+      return;
+    }
+
+    if (touchMode === 'swipe') {
+      const t = e.changedTouches[0];
+      const dx = t ? t.clientX - touchStartX : 0;
+      const dy = t ? t.clientY - touchStartY : 0;
+      const dt = Math.max(1, Date.now() - touchStartTime);
+      const velocity = Math.abs(dx) / dt;
+
+      if (isGesturing && Math.abs(dx) > Math.abs(dy) * 1.15 && (Math.abs(dx) > 46 || (Math.abs(dx) > 22 && velocity > 0.35))) {
+        // RTL Medina Mushaf: swipe RIGHT -> next page, swipe LEFT -> previous page
+        if (dx > 0) {
+          reader.nextPage(isSpread);
+        } else {
+          reader.prevPage(isSpread);
+        }
+      } else if (!isGesturing && Math.abs(dx) < 10 && Math.abs(dy) < 10 && dt < 260) {
+        // Double-tap resets zoom when zoomed in
+        const now = Date.now();
+        if (now - lastTapAt < 300 && reader.zoom > 1.02) {
+          resetView();
+          lastTapAt = 0;
+        } else {
+          lastTapAt = now;
+        }
+      }
+
+      isGesturing = false;
+      smoothTransform = true;
+      applyTransformDom(reader.zoom, panX, panY);
+      setTimeout(() => {
+        smoothTransform = false;
+      }, 170);
+      touchMode = 'none';
+    }
+  }
+
   const allAyahs = $derived(() => {
     if (!pages) return [] as { key: string; s: number; a: number; text: string; page: number }[];
     const flat: { key: string; s: number; a: number; text: string; page: number }[] = [];
@@ -551,6 +710,12 @@
       </div>
     </header>
 
+    <!-- Mobile drawer scrim so tapping outside closes the sidebar -->
+    {#if reader.sidebarOpen}
+      <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+      <div class="sidebar-scrim" onclick={() => (reader.sidebarOpen = false)}></div>
+    {/if}
+
     <!-- Unified GPU-accelerated liquid sidebar drawer (sidebar + concave rounded edge move as 1 atomic layer) -->
     <aside class="left-dock" class:expanded={reader.sidebarOpen} aria-label="Навигация">
       {#if meta && pages}
@@ -615,6 +780,10 @@
           bind:this={viewportEl}
           class="book-viewport"
           ondblclick={onStageDblClick}
+          ontouchstart={onViewportTouchStart}
+          ontouchmove={onViewportTouchMove}
+          ontouchend={onViewportTouchEnd}
+          ontouchcancel={onViewportTouchEnd}
         >
           <div
             bind:this={zoomLayerEl}
@@ -939,6 +1108,7 @@
     align-items: center;
     justify-content: center;
     overflow: hidden;
+    touch-action: none;
   }
 
   .zoom-layer {
@@ -1010,6 +1180,91 @@
     to {
       opacity: 1;
       transform: translate3d(-50%, 0, 0);
+    }
+  }
+  .sidebar-scrim {
+    display: none;
+  }
+
+  /* ================= DEDICATED MOBILE / PHONE UX (<= 720px) ================= */
+  @media (max-width: 720px) {
+    .topbar {
+      height: 52px;
+      padding: 0 8px;
+      border-bottom: 1px solid var(--edge-subtle);
+    }
+
+    .topbar-left {
+      gap: 6px;
+    }
+
+    .topbar-meta {
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .topbar-title {
+      font-size: 14px;
+      line-height: 1.2;
+    }
+
+    .topbar-sub {
+      font-size: 11px;
+      line-height: 1.15;
+    }
+
+    .chrome-btn {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+    }
+
+    .stage {
+      top: 52px;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      border: none;
+      border-radius: 0;
+      background: var(--mushaf-paper);
+    }
+
+    /* Swipe replaces side arrow buttons on touchscreens, giving full edge-to-edge page width */
+    .nav-arrow {
+      display: none;
+    }
+
+    .single-wrap {
+      width: calc(min(100cqi, calc(100cqb * 0.72)) * 2);
+      height: calc(min(100cqb, calc(100cqi / 0.72)) * 2);
+    }
+
+    .left-dock {
+      top: 52px;
+      width: min(84vw, 320px);
+      transform: translate3d(-100%, 0, 0);
+      box-shadow: 12px 0 32px rgba(0, 0, 0, 0.28);
+    }
+
+    .dock-edge {
+      display: none;
+    }
+
+    .sidebar-scrim {
+      display: block;
+      position: fixed;
+      top: 52px;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 45;
+      background: var(--scrim);
+    }
+
+    .toast {
+      bottom: 24px;
+      font-size: 13px;
+      padding: 8px 14px;
     }
   }
 </style>

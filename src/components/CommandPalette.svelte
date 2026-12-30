@@ -189,6 +189,14 @@
           onkeydown={onKeydown}
         />
         <kbd class="esc-hint">Esc</kbd>
+        <button
+          type="button"
+          class="mobile-close-btn"
+          onclick={() => (reader.paletteOpen = false)}
+          aria-label="Закрыть поиск"
+        >
+          <Icon name="close" size={18} />
+        </button>
       </div>
 
       <div class="results-section">
@@ -410,5 +418,52 @@
     text-align: center;
     font-size: 13px;
     color: var(--text-2);
+  }
+
+  .mobile-close-btn {
+    display: none;
+  }
+
+  /* Mobile full-width search sheet (<= 720px) */
+  @media (max-width: 720px) {
+    .scrim {
+      padding: 8px 10px 16px;
+    }
+
+    .palette {
+      border-radius: 14px;
+    }
+
+    .input-row {
+      padding: 10px 12px 10px 14px;
+    }
+
+    .palette-input {
+      font-size: 16px;
+    }
+
+    .esc-hint,
+    .enter-hint {
+      display: none;
+    }
+
+    .mobile-close-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 36px;
+      height: 36px;
+      border-radius: 8px;
+      color: var(--text-2);
+      flex-shrink: 0;
+    }
+
+    .results-list {
+      max-height: 68dvh;
+    }
+
+    .result-row {
+      padding: 12px;
+    }
   }
 </style>

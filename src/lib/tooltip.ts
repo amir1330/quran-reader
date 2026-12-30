@@ -100,7 +100,9 @@ export function tooltip(node: HTMLElement, initial: TooltipOptions | string) {
     });
   }
 
-  function onEnter() {
+  function onEnter(e: PointerEvent) {
+    // Never show hover tooltips on touchscreens
+    if (e.pointerType !== 'mouse') return;
     if (openTimer) clearTimeout(openTimer);
     activeNode = node;
     const isWarm =

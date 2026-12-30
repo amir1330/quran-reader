@@ -688,4 +688,17 @@
     opacity: 0.75;
     line-height: 1;
   }
+
+  /* Full-bleed edge-to-edge Mushaf page on phones (no nested card border eating screen width) */
+  @media (max-width: 720px) {
+    .mushaf-page {
+      padding: 2.5% 2.5% 2%;
+    }
+
+    .mushaf-page.side-single {
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+    }
+  }
 </style>

@@ -142,6 +142,7 @@
       onclick={(e) => e.stopPropagation()}
       transition:directionalPop={{ duration: 180, origin: 'center center', y: 8, startScale: 0.96 }}
     >
+      <div class="sheet-handle" aria-hidden="true"><span></span></div>
       <!-- Fixed top header -->
       <header class="panel-head">
         <div class="eyebrow">
@@ -402,5 +403,63 @@
   .meta-page {
     font-size: 12px;
     color: var(--text-2);
+  }
+
+  .sheet-handle {
+    display: none;
+  }
+
+  /* Native-style mobile bottom sheet (<= 720px) */
+  @media (max-width: 720px) {
+    .scrim {
+      align-items: flex-end;
+      padding: 0;
+    }
+
+    .panel {
+      width: 100%;
+      max-height: 82dvh;
+      border-radius: 20px 20px 0 0;
+      border-left: none;
+      border-right: none;
+      border-bottom: none;
+    }
+
+    .sheet-handle {
+      display: flex;
+      justify-content: center;
+      padding: 10px 0 2px;
+      background: var(--surface-elevated);
+    }
+
+    .sheet-handle span {
+      width: 36px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--edge);
+    }
+
+    .panel-head {
+      padding: 8px 16px 10px;
+    }
+
+    .panel-body {
+      padding: 16px 18px 20px;
+    }
+
+    .arabic-text.qcf-v4 {
+      font-size: calc(30px * var(--mfs, 1));
+    }
+
+    .icon-btn,
+    .arrow-btn {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+    }
+
+    .panel-foot {
+      padding: 10px 16px 14px;
+    }
   }
 </style>
