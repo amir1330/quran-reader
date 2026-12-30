@@ -1,0 +1,408 @@
+<script lang="ts">
+  import {
+    loadAyahV2Codes,
+    loadRussianTranslation,
+    loadTafsirSaadi,
+    lookupTafsirSaadi,
+  } from '../lib/data';
+  import { directionalPop, scrimFade } from '../lib/motion';
+  import { reader } from '../lib/state.svelte';
+  import { ensureTajweedFont, getTajweedFontFamily } from '../lib/tajweed-font';
+  import { tooltip } from '../lib/tooltip';
+  import type { MetaData } from '../lib/types';
+  import Icon from './Icon.svelte';
+
+  interface Props {
+    meta: MetaData;
+    onStepAyah: (delta: -1 | 1) => void;
+  }
+
+  let { meta, onStepAyah }: Props = $props();
+
+  let translationMap = $state<Record<string, string> | null>(null);
+  let tafsirMap = $state<Record<string, string> | null>(null);
+  let v2CodesMap = $state<Record<string, [number, string]> | null>(null);
+  let loading = $state(false);
+  let fontReadyForPage = $state<number>(0);
+  let copied = $state(false);
+  let bodyEl = $state<HTMLDivElement | null>(null);
+
+  $effect(() => {
+    const _key = reader.activeAyah ? `${reader.activeAyah.s}:${reader.activeAyah.a}` : '';
+    if (_key && bodyEl) {
+      bodyEl.scrollTop = 0;
+    }
+  });
+
+  $effect(() => {
+    if (reader.activeAyah && (!translationMap || !tafsirMap || !v2CodesMap) && !loading) {
+      loading = true;
+      Promise.all([
+        translationMap ? Promise.resolve(translationMap) : loadRussianTranslation(),
+        tafsirMap ? Promise.resolve(tafsirMap) : loadTafsirSaadi(),
+        v2CodesMap ? Promise.resolve(v2CodesMap) : loadAyahV2Codes(),
+      ])
+        .then(([tr, tf, v2]) => {
+          translationMap = tr;
+          tafsirMap = tf;
+          v2CodesMap = v2;
+        })
+        .finally(() => {
+          loading = false;
+        });
+    }
+  });
+
+  const activeSurah = $derived(
+    reader.activeAyah ? meta.surahs[reader.activeAyah.s - 1] : null
+  );
+
+  const verseKey = $derived(
+    reader.activeAyah ? `${reader.activeAyah.s}:${reader.activeAyah.a}` : ''
+  );
+
+  const v2Entry = $derived(
+    verseKey && v2CodesMap ? (v2CodesMap[verseKey] ?? null) : null
+  );
+
+  const v4FontPage = $derived(v2Entry ? v2Entry[0] : (reader.activeAyah?.page ?? 0));
+  // Strip trailing ayah-end rosette glyph (ayah number is already in the modal header)
+  const v2Glyphs = $derived(() => {
+    if (!v2Entry) return '';
+    const tokens = v2Entry[1].trim().split(' ');
+    return tokens.length > 1 ? tokens.slice(0, -1).join(' ') : v2Entry[1];
+  });
+
+  $effect(() => {
+    const fp = v4FontPage;
+    if (!fp) return;
+    ensureTajweedFont(fp).then(() => {
+      if (v4FontPage === fp) {
+        fontReadyForPage = fp;
+      }
+    });
+    if (fp > 1) void ensureTajweedFont(fp - 1);
+    if (fp < 604) void ensureTajweedFont(fp + 1);
+  });
+
+  const useV4Font = $derived(
+    Boolean(reader.activeAyah && v2Glyphs() && fontReadyForPage === v4FontPage)
+  );
+
+  const v4FontFamily = $derived(
+    v4FontPage ? `'${getTajweedFontFamily(v4FontPage)}', var(--font-mushaf-modal)` : ''
+  );
+
+  const translationText = $derived(
+    verseKey && translationMap ? (translationMap[verseKey] ?? '') : ''
+  );
+
+  const tafsirEntry = $derived(
+    reader.activeAyah ? lookupTafsirSaadi(tafsirMap, reader.activeAyah.s, reader.activeAyah.a) : null
+  );
+
+  const isFav = $derived(verseKey ? reader.isFavorite(verseKey) : false);
+
+  async function copyAyah() {
+    if (!reader.activeAyah || !activeSurah) return;
+    const parts = [
+      reader.activeAyah.text,
+      reader.showTranslation ? translationText : '',
+      `— Коран, ${activeSurah.nameRu} (${verseKey})`,
+    ].filter(Boolean);
+    try {
+      await navigator.clipboard.writeText(parts.join('\n\n'));
+      copied = true;
+      reader.showToast('Аят скопирован');
+      setTimeout(() => {
+        copied = false;
+      }, 1400);
+    } catch {
+      reader.showToast('Не удалось скопировать');
+    }
+  }
+</script>
+
+{#if reader.activeAyah && activeSurah}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+  <div
+    class="scrim"
+    onclick={() => reader.closeAyah()}
+    transition:scrimFade={{ duration: 145 }}
+  >
+    <div
+      class="panel"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${activeSurah.nameRu}, аят ${reader.activeAyah.a}`}
+      onclick={(e) => e.stopPropagation()}
+      transition:directionalPop={{ duration: 180, origin: 'center center', y: 8, startScale: 0.96 }}
+    >
+      <!-- Fixed top header -->
+      <header class="panel-head">
+        <div class="eyebrow">
+          {activeSurah.nameRu.toUpperCase()} · АЯТ {reader.activeAyah.a}
+        </div>
+        <div class="actions">
+          <button
+            type="button"
+            class="icon-btn"
+            class:fav-active={isFav}
+            onclick={() => reader.toggleFavorite(verseKey)}
+            use:tooltip={{
+              text: isFav ? 'Убрать из избранного' : 'В избранное',
+              side: 'top',
+            }}
+            aria-label={isFav ? 'Убрать из избранного' : 'В избранное'}
+          >
+            <Icon name={isFav ? 'star-filled' : 'star'} size={17} />
+          </button>
+
+          <button
+            type="button"
+            class="icon-btn"
+            onclick={copyAyah}
+            use:tooltip={{ text: copied ? 'Скопировано' : 'Копировать аят', side: 'top' }}
+            aria-label="Копировать аят"
+          >
+            <Icon name={copied ? 'check' : 'copy'} size={17} />
+          </button>
+
+          <button
+            type="button"
+            class="icon-btn"
+            onclick={() => reader.closeAyah()}
+            use:tooltip={{ text: 'Закрыть', shortcut: 'Esc', side: 'top' }}
+            aria-label="Закрыть"
+          >
+            <Icon name="close" size={17} />
+          </button>
+        </div>
+      </header>
+
+      <!-- Scrollable middle content ONLY -->
+      <div bind:this={bodyEl} class="panel-body" style={`--mfs: ${reader.modalFontScale};`}>
+        {#if useV4Font}
+          <div
+            class="arabic-text qcf-v4"
+            class:is-dark={reader.resolvedTheme === 'dark'}
+            dir="rtl"
+            lang="ar"
+            style={`font-family: ${v4FontFamily};`}
+          >
+            {v2Glyphs()}
+          </div>
+        {:else}
+          <div class="arabic-text" dir="rtl" lang="ar">
+            {reader.activeAyah.text}
+          </div>
+        {/if}
+
+        {#if reader.showTranslation}
+          <div class="divider"></div>
+          <div class="section">
+            <div class="section-label">СМЫСЛОВОЙ ПЕРЕВОД · КУЛИЕВ</div>
+            {#if loading && !translationText}
+              <p class="body-text muted">Загрузка перевода…</p>
+            {:else if translationText}
+              <p class="body-text">{translationText}</p>
+            {:else}
+              <p class="body-text muted">Перевод недоступен</p>
+            {/if}
+          </div>
+        {/if}
+
+        {#if reader.showTafsir}
+          <div class="divider"></div>
+          <div class="section">
+            <div class="section-label">
+              ТАФСИР · АС-СААДИ{#if tafsirEntry?.groupedTo}{' '}· аяты {reader.activeAyah.a}–{tafsirEntry.groupedTo}{/if}
+            </div>
+            {#if loading && !tafsirEntry}
+              <p class="body-text muted">Загрузка тафсира…</p>
+            {:else if tafsirEntry}
+              <div class="tafsir-text">{tafsirEntry.text}</div>
+            {:else}
+              <p class="body-text muted">Тафсир для этого аята не найден</p>
+            {/if}
+          </div>
+        {/if}
+      </div>
+
+      <!-- Fixed bottom footer -->
+      <footer class="panel-foot">
+        <button
+          type="button"
+          class="arrow-btn"
+          onclick={() => onStepAyah(1)}
+          use:tooltip={{ text: 'Следующий аят', shortcut: '←', side: 'top' }}
+          aria-label="Следующий аят"
+        >
+          <Icon name="chevron-left" size={18} />
+        </button>
+
+        <span class="meta-page">Стр. {reader.activeAyah.page}</span>
+
+        <button
+          type="button"
+          class="arrow-btn"
+          onclick={() => onStepAyah(-1)}
+          use:tooltip={{ text: 'Предыдущий аят', shortcut: '→', side: 'top' }}
+          aria-label="Предыдущий аят"
+        >
+          <Icon name="chevron-right" size={18} />
+        </button>
+      </footer>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    background: var(--scrim);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+
+  .panel {
+    width: min(650px, 100%);
+    max-height: min(84vh, 740px);
+    background: var(--surface-elevated);
+    border: 1px solid var(--edge);
+    border-radius: var(--r-panel);
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.22);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .panel-head {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 22px 12px;
+    border-bottom: 1px solid var(--edge);
+    background: var(--surface-elevated);
+  }
+
+  .eyebrow {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--accent);
+  }
+
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .icon-btn,
+  .arrow-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--r-control);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-2);
+    transition: background-color 110ms var(--ease-out), color 110ms var(--ease-out);
+  }
+
+  .icon-btn:hover,
+  .arrow-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .icon-btn.fav-active {
+    color: var(--accent);
+  }
+
+  .panel-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 20px 26px 22px;
+  }
+
+  /* Official KFGQPC QPC V4 COLRv1 Tajweed — zero inline spans, zero Arabic shaping bugs! */
+  .arabic-text {
+    margin: 2px 0 18px;
+    font-family: var(--font-mushaf-modal);
+    font-size: calc(32px * var(--mfs, 1));
+    line-height: 2.15;
+    color: var(--text);
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  .arabic-text.qcf-v4 {
+    font-size: calc(34px * var(--mfs, 1));
+    line-height: 2.05;
+    font-palette: normal;
+  }
+
+  .arabic-text.qcf-v4.is-dark {
+    font-palette: dark;
+  }
+
+  .divider {
+    height: 1px;
+    background: var(--edge);
+    margin: 16px 0;
+  }
+
+  .section-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--text-2);
+    margin-bottom: 8px;
+  }
+
+  .body-text {
+    margin: 0;
+    font-size: calc(15px * var(--mfs, 1));
+    line-height: 1.62;
+    color: var(--text);
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  .body-text.muted {
+    color: var(--text-2);
+  }
+
+  .tafsir-text {
+    font-size: calc(14px * var(--mfs, 1));
+    line-height: 1.68;
+    color: var(--text);
+    white-space: pre-line;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  .panel-foot {
+    flex: 0 0 auto;
+    padding: 10px 22px;
+    border-top: 1px solid var(--edge);
+    background: var(--surface-elevated);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .meta-page {
+    font-size: 12px;
+    color: var(--text-2);
+  }
+</style>

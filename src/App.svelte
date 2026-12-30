@@ -1,0 +1,1015 @@
+<script lang="ts">
+  import { listen } from '@tauri-apps/api/event';
+  import { onMount } from 'svelte';
+  import AyahPanel from './components/AyahPanel.svelte';
+  import CommandPalette from './components/CommandPalette.svelte';
+  import Icon from './components/Icon.svelte';
+  import MushafPage from './components/MushafPage.svelte';
+  import SettingsPopover from './components/SettingsPopover.svelte';
+  import Sidebar from './components/Sidebar.svelte';
+  import { getPageVerses, loadCoreData } from './lib/data';
+  import { reader } from './lib/state.svelte';
+  import { hideTooltip, tooltip } from './lib/tooltip';
+  import type { MetaData, PageVerse } from './lib/types';
+
+  let meta = $state<MetaData | null>(null);
+  let pages = $state<PageVerse[][] | null>(null);
+  let loadError = $state<string | null>(null);
+  let windowWidth = $state(1280);
+  let viewportEl = $state<HTMLDivElement | null>(null);
+  let zoomLayerEl = $state<HTMLDivElement | null>(null);
+
+  // Pure GPU transform pan/zoom state (zero layout reflow, zero glitch!)
+  let panX = $state(0);
+  let panY = $state(0);
+  let isGesturing = $state(false);
+  let smoothTransform = $state(false);
+
+  const isSpread = $derived(windowWidth >= 1120);
+
+  function clampPan(x: number, y: number, z: number): [number, number] {
+    if (z <= 1.01 || !viewportEl) return [0, 0];
+    const maxX = (viewportEl.clientWidth * (z - 1)) / 2 + 40;
+    const maxY = (viewportEl.clientHeight * (z - 1)) / 2 + 40;
+    return [
+      Math.max(-maxX, Math.min(maxX, x)),
+      Math.max(-maxY, Math.min(maxY, y)),
+    ];
+  }
+
+  const SUPERSAMPLE = 2;
+
+  /**
+   * 2x supersampled pure-GPU zoom & pan:
+   * - The Mushaf page is always laid out at 2x resolution and scaled by (zoom / 2).
+   * - NEVER touches width/height/layout on pinch or pan -> ZERO twitch, ZERO flash, 120fps ALWAYS,
+   *   and razor-sharp vector quality all the way to 200%+ zoom!
+   */
+  function applyTransformDom(z: number, x: number, y: number) {
+    if (!zoomLayerEl) return;
+    const s = z / SUPERSAMPLE;
+    zoomLayerEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${s.toFixed(5)})`;
+  }
+
+  $effect(() => {
+    const z = reader.zoom;
+    if (z <= 1.01 && (panX !== 0 || panY !== 0)) {
+      panX = 0;
+      panY = 0;
+    }
+    if (!isGesturing) {
+      applyTransformDom(z, panX, panY);
+    }
+  });
+
+  // Reset pan ONLY when reader.page actually changes (never when panX/panY updates!)
+  let lastTrackedPage = 0;
+  $effect(() => {
+    const p = reader.page;
+    if (lastTrackedPage !== 0 && p !== lastTrackedPage) {
+      panX = 0;
+      panY = 0;
+      applyTransformDom(reader.zoom, 0, 0);
+    }
+    lastTrackedPage = p;
+  });
+
+  function resetView() {
+    smoothTransform = true;
+    panX = 0;
+    panY = 0;
+    reader.resetZoom();
+    applyTransformDom(1, 0, 0);
+    setTimeout(() => {
+      smoothTransform = false;
+    }, 185);
+    reader.showToast('Масштаб 100%');
+  }
+
+  function onStageDblClick(e: MouseEvent) {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, a')) return;
+    if (Math.abs(reader.zoom - 1) > 0.02 || Math.abs(panX) > 2 || Math.abs(panY) > 2) {
+      reader.closeAyah();
+      resetView();
+    }
+  }
+
+  const allAyahs = $derived(() => {
+    if (!pages) return [] as { key: string; s: number; a: number; text: string; page: number }[];
+    const flat: { key: string; s: number; a: number; text: string; page: number }[] = [];
+    for (let p = 0; p < pages.length; p++) {
+      for (const v of pages[p]) {
+        flat.push({ key: `${v.s}:${v.a}`, s: v.s, a: v.a, text: v.t, page: p + 1 });
+      }
+    }
+    return flat;
+  });
+
+  function stepSelectedAyah(delta: -1 | 1, openModal: boolean) {
+    const flat = allAyahs();
+    if (flat.length === 0) return;
+
+    const currentKey = openModal
+      ? reader.activeAyah
+        ? `${reader.activeAyah.s}:${reader.activeAyah.a}`
+        : null
+      : reader.selectedAyahKey;
+
+    let nextIdx: number;
+    if (!currentKey) {
+      const { right } = reader.getSpreadFor(isSpread);
+      const firstOnPage = flat.findIndex((x) => x.page === right);
+      nextIdx = firstOnPage >= 0 ? firstOnPage : 0;
+    } else {
+      const idx = flat.findIndex((x) => x.key === currentKey);
+      nextIdx = Math.max(0, Math.min(flat.length - 1, idx + delta));
+    }
+
+    const target = flat[nextIdx];
+    if (!target) return;
+
+    reader.selectedAyahKey = target.key;
+
+    // Always turn to the exact page of the target ayah when crossing a page boundary
+    if (target.page !== reader.page) {
+      reader.goToPage(target.page);
+    }
+
+    if (openModal) {
+      reader.openAyah({
+        s: target.s,
+        a: target.a,
+        text: target.text,
+        page: target.page,
+      });
+    }
+  }
+
+  onMount(() => {
+    const updateWidth = () => {
+      windowWidth = window.innerWidth;
+    };
+    updateWidth();
+    window.addEventListener('resize', updateWidth);
+
+    reader.init();
+    loadCoreData()
+      .then((d) => {
+        meta = d.meta;
+        pages = d.pages;
+      })
+      .catch((err) => {
+        loadError = err instanceof Error ? err.message : 'Ошибка загрузки данных';
+      });
+
+    // Zero-glitch GPU pinch-to-zoom & pan engine
+    let pinchBaseZoom = 1;
+    let liveZoom = 1;
+    let livePanX = 0;
+    let livePanY = 0;
+    let rafId = 0;
+    let wheelIdleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleFrame = () => {
+      if (!rafId) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          applyTransformDom(liveZoom, livePanX, livePanY);
+        });
+      }
+    };
+
+    const finishGesture = () => {
+      if (wheelIdleTimer) {
+        clearTimeout(wheelIdleTimer);
+        wheelIdleTimer = null;
+      }
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      const snappedZoom = Math.abs(liveZoom - 1) < 0.04 ? 1 : liveZoom;
+      const [cx, cy] = clampPan(livePanX, livePanY, snappedZoom);
+
+      panX = cx;
+      panY = cy;
+      isGesturing = false;
+      reader.setZoom(snappedZoom);
+      applyTransformDom(snappedZoom, cx, cy);
+    };
+
+    // Two-finger horizontal swipe (turns pages 1 by 1 when not zoomed in)
+    let swipeAcc = 0;
+    let swipeCooldownUntil = 0;
+    let swipeResetTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const onWheel = (e: WheelEvent) => {
+      // 1. Ctrl+Wheel zoom
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        if (!isGesturing) {
+          isGesturing = true;
+          smoothTransform = false;
+          liveZoom = reader.zoom;
+          livePanX = panX;
+          livePanY = panY;
+        }
+        const factor = Math.exp(-e.deltaY * 0.0065);
+        liveZoom = Math.max(0.75, Math.min(2.4, liveZoom * factor));
+        const [cx, cy] = clampPan(livePanX, livePanY, liveZoom);
+        livePanX = cx;
+        livePanY = cy;
+        scheduleFrame();
+
+        if (wheelIdleTimer) clearTimeout(wheelIdleTimer);
+        wheelIdleTimer = setTimeout(finishGesture, 140);
+        return;
+      }
+
+      if (reader.activeAyah || reader.paletteOpen || reader.settingsOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.left-dock')) return;
+
+      // 2. When zoomed in: two-finger touchpad scroll pans smoothly on GPU (120fps), then crisp-commits on idle!
+      if (reader.zoom > 1.02) {
+        e.preventDefault();
+        if (!isGesturing) {
+          isGesturing = true;
+          smoothTransform = false;
+          liveZoom = reader.zoom;
+          livePanX = panX;
+          livePanY = panY;
+        }
+        const mult = e.deltaMode === 1 ? 24 : 1.15;
+        const [nx, ny] = clampPan(
+          livePanX - e.deltaX * mult,
+          livePanY - e.deltaY * mult,
+          liveZoom
+        );
+        livePanX = nx;
+        livePanY = ny;
+        scheduleFrame();
+
+        if (wheelIdleTimer) clearTimeout(wheelIdleTimer);
+        wheelIdleTimer = setTimeout(finishGesture, 120);
+        return;
+      }
+
+      // 3. At 100% zoom: two-finger horizontal swipe turns pages 1 by 1
+      const absX = Math.abs(e.deltaX);
+      const absY = Math.abs(e.deltaY);
+      if (absX > absY * 1.25 && absX > 3) {
+        e.preventDefault();
+        const now = Date.now();
+        if (now < swipeCooldownUntil) return;
+
+        swipeAcc += e.deltaX;
+        if (swipeResetTimer) clearTimeout(swipeResetTimer);
+        swipeResetTimer = setTimeout(() => {
+          swipeAcc = 0;
+        }, 160);
+
+        if (Math.abs(swipeAcc) >= 60) {
+          if (swipeAcc > 0) {
+            reader.prevPage(isSpread);
+          } else {
+            reader.nextPage(isSpread);
+          }
+          swipeAcc = 0;
+          swipeCooldownUntil = now + 320;
+        }
+      }
+    };
+
+    const blockGesture = (e: Event) => {
+      e.preventDefault();
+    };
+
+    window.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('gesturestart', blockGesture, { passive: false });
+    window.addEventListener('gesturechange', blockGesture, { passive: false });
+    window.addEventListener('gestureend', blockGesture, { passive: false });
+
+    // Native Linux Wayland/GTK touchpad pinch + live DMS theme updates
+    let unlistenPinch: (() => void) | null = null;
+    let unlistenDms: (() => void) | null = null;
+    if ('__TAURI_INTERNALS__' in window) {
+      listen<string>('dms-theme-changed', (e) => {
+        if (typeof e.payload === 'string') {
+          reader.updateDmsFromRaw(e.payload);
+        }
+      })
+        .then((fn) => {
+          unlistenDms = fn;
+        })
+        .catch(() => {});
+
+      listen<{ phase: 'begin' | 'update' | 'end'; scale: number }>('mushaf-pinch', (e) => {
+        const { phase, scale } = e.payload;
+        if (phase === 'begin') {
+          isGesturing = true;
+          smoothTransform = false;
+          pinchBaseZoom = reader.zoom;
+          liveZoom = reader.zoom;
+          livePanX = panX;
+          livePanY = panY;
+        } else if (phase === 'update') {
+          if (!isGesturing) {
+            isGesturing = true;
+            smoothTransform = false;
+            pinchBaseZoom = reader.zoom;
+            livePanX = panX;
+            livePanY = panY;
+          }
+          if (Number.isFinite(scale) && scale > 0) {
+            liveZoom = Math.max(0.75, Math.min(2.4, pinchBaseZoom * scale));
+            const [cx, cy] = clampPan(livePanX, livePanY, liveZoom);
+            livePanX = cx;
+            livePanY = cy;
+            scheduleFrame();
+          }
+        } else {
+          finishGesture();
+        }
+      })
+        .then((fn) => {
+          unlistenPinch = fn;
+        })
+        .catch(() => {});
+    }
+
+    const onKeydown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+
+      // Layout-independent shortcuts via physical key e.code (works on RU / EN / AR / any layout!)
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK') {
+        e.preventDefault();
+        hideTooltip(false);
+        reader.settingsOpen = false;
+        reader.paletteOpen = !reader.paletteOpen;
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey) {
+        if (e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '+' || e.key === '=') {
+          e.preventDefault();
+          smoothTransform = true;
+          reader.zoomIn();
+          setTimeout(() => (smoothTransform = false), 185);
+          reader.showToast(`Масштаб ${Math.round(reader.zoom * 100)}%`);
+          return;
+        }
+        if (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.key === '-' || e.key === '_') {
+          e.preventDefault();
+          smoothTransform = true;
+          reader.zoomOut();
+          setTimeout(() => (smoothTransform = false), 185);
+          reader.showToast(`Масштаб ${Math.round(reader.zoom * 100)}%`);
+          return;
+        }
+        if (e.code === 'Digit0' || e.code === 'Numpad0') {
+          e.preventDefault();
+          resetView();
+          return;
+        }
+      }
+
+      if (e.key === 'Escape') {
+        hideTooltip(false);
+        if (reader.paletteOpen) {
+          reader.paletteOpen = false;
+        } else if (reader.settingsOpen) {
+          reader.settingsOpen = false;
+        } else if (reader.activeAyah) {
+          reader.closeAyah();
+        } else if (reader.immersive) {
+          reader.immersive = false;
+        } else if (reader.selectedAyahKey) {
+          reader.selectedAyahKey = null;
+        } else if (reader.sidebarOpen) {
+          reader.sidebarOpen = false;
+        }
+        return;
+      }
+
+      if (inInput || reader.paletteOpen) return;
+
+      // Inside Ayah modal: RTL — Left is NEXT ayah (+1), Right is PREVIOUS ayah (-1)
+      if (reader.activeAyah) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          stepSelectedAyah(1, true);
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          stepSelectedAyah(-1, true);
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        stepSelectedAyah(1, false);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        stepSelectedAyah(-1, false);
+      } else if (e.key === 'Enter' && reader.selectedAyahKey) {
+        e.preventDefault();
+        const item = allAyahs().find((x) => x.key === reader.selectedAyahKey);
+        if (item) {
+          reader.openAyah({ s: item.s, a: item.a, text: item.text, page: item.page });
+        }
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageDown' || e.code === 'Space') {
+        e.preventDefault();
+        reader.nextPage(isSpread);
+      } else if (e.key === 'ArrowRight' || e.key === 'PageUp') {
+        e.preventDefault();
+        reader.prevPage(isSpread);
+      } else if (e.code === 'Digit0' || e.code === 'Numpad0') {
+        e.preventDefault();
+        resetView();
+      } else if (e.code === 'Slash') {
+        e.preventDefault();
+        reader.paletteOpen = true;
+      } else if (e.code === 'KeyB') {
+        e.preventDefault();
+        reader.toggleSidebar();
+      } else if (e.code === 'KeyF') {
+        e.preventDefault();
+        reader.toggleImmersive();
+      }
+    };
+
+    window.addEventListener('keydown', onKeydown);
+    return () => {
+      window.removeEventListener('resize', updateWidth);
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('gesturestart', blockGesture);
+      window.removeEventListener('gesturechange', blockGesture);
+      window.removeEventListener('gestureend', blockGesture);
+      window.removeEventListener('keydown', onKeydown);
+      if (unlistenPinch) unlistenPinch();
+      if (unlistenDms) unlistenDms();
+      if (rafId) cancelAnimationFrame(rafId);
+      if (wheelIdleTimer) clearTimeout(wheelIdleTimer);
+    };
+  });
+
+  const visiblePages = $derived(() => reader.getSpreadFor(isSpread));
+
+  const headerInfo = $derived(() => {
+    if (!meta || !pages) return { title: 'Мусхаф', sub: '' };
+    const { right, left } = visiblePages();
+    const versesList = [
+      ...getPageVerses(pages, right),
+      ...(left ? getPageVerses(pages, left) : []),
+    ];
+    const seen = new Set<number>();
+    const visibleSurahs = [];
+    for (const v of versesList) {
+      if (!seen.has(v.s)) {
+        seen.add(v.s);
+        const s = meta.surahs[v.s - 1];
+        if (s) visibleSurahs.push(s);
+      }
+    }
+    const firstVerse = versesList[0];
+    const pageLabel = left ? `стр. ${right}–${left}` : `стр. ${right}`;
+    const juzLabel = firstVerse ? `джуз ${firstVerse.j}` : '';
+    const title =
+      visibleSurahs.length > 0
+        ? visibleSurahs.map((s) => s.nameRu).join(', ')
+        : 'Мусхаф';
+    const meaning = visibleSurahs.length === 1 ? visibleSurahs[0].meaningRu : '';
+    return {
+      title,
+      sub: [meaning, juzLabel, pageLabel].filter(Boolean).join(' · '),
+    };
+  });
+
+  const canPrev = $derived(visiblePages().right > 1);
+  const canNext = $derived((visiblePages().left ?? visiblePages().right) < 604);
+</script>
+
+<div class="shell" class:immersive={reader.immersive}>
+  {#if !reader.immersive}
+    <header class="topbar">
+      <div class="topbar-left">
+        <button
+          type="button"
+          class="chrome-btn"
+          class:active={reader.sidebarOpen}
+          onclick={() => reader.toggleSidebar()}
+          use:tooltip={{
+            text: reader.sidebarOpen ? 'Скрыть панель' : 'Содержание',
+            shortcut: 'B',
+            side: 'bottom',
+          }}
+          aria-label={reader.sidebarOpen ? 'Скрыть панель' : 'Открыть содержание'}
+        >
+          <Icon name="sidebar" size={17} />
+        </button>
+
+        {#if meta && pages}
+          <div class="topbar-meta">
+            <h1 class="topbar-title">{headerInfo().title}</h1>
+            {#if headerInfo().sub}
+              <span class="topbar-sub">{headerInfo().sub}</span>
+            {/if}
+          </div>
+        {/if}
+      </div>
+
+      <div class="topbar-right">
+        <button
+          type="button"
+          class="chrome-btn"
+          onclick={() => {
+            reader.settingsOpen = false;
+            reader.paletteOpen = true;
+          }}
+          use:tooltip={{ text: 'Поиск и переход', shortcut: 'Ctrl+K', side: 'bottom' }}
+          aria-label="Поиск"
+        >
+          <Icon name="search" size={16} />
+        </button>
+
+        <button
+          type="button"
+          class="chrome-btn"
+          class:active={reader.settingsOpen}
+          data-settings-root
+          onclick={() => (reader.settingsOpen = !reader.settingsOpen)}
+          use:tooltip={{ text: 'Настройки', side: 'bottom' }}
+          aria-label="Настройки"
+          aria-expanded={reader.settingsOpen}
+        >
+          <Icon name="settings" size={16} />
+        </button>
+      </div>
+    </header>
+
+    <!-- Unified GPU-accelerated liquid sidebar drawer (sidebar + concave rounded edge move as 1 atomic layer) -->
+    <aside class="left-dock" class:expanded={reader.sidebarOpen} aria-label="Навигация">
+      {#if meta && pages}
+        <Sidebar {meta} {pages} />
+      {/if}
+      <div class="dock-edge" aria-hidden="true">
+        <svg class="fillet fillet-top" width="11" height="11" viewBox="0 0 11 11">
+          <path d="M 0 0 L 11 0 A 10 10 0 0 0 1 10 L 0 11 Z" fill="var(--surface)" />
+          <path d="M 11 0.5 A 10 10 0 0 0 0.5 11" fill="none" stroke="var(--edge-subtle)" stroke-width="1" />
+        </svg>
+        <div class="dock-hairline"></div>
+        <svg class="fillet fillet-bottom" width="11" height="11" viewBox="0 0 11 11">
+          <path d="M 0 11 L 11 11 A 10 10 0 0 1 1 1 L 0 0 Z" fill="var(--surface)" />
+          <path d="M 11 10.5 A 10 10 0 0 1 0.5 0" fill="none" stroke="var(--edge-subtle)" stroke-width="1" />
+        </svg>
+      </div>
+    </aside>
+
+    <SettingsPopover onResetView={resetView} />
+  {:else}
+    <button
+      type="button"
+      class="exit-immersive-btn"
+      onclick={() => reader.toggleImmersive()}
+      use:tooltip={{ text: 'Выйти из режима чтения', shortcut: 'Esc', side: 'left' }}
+      aria-label="Выйти из режима чтения"
+    >
+      <Icon name="exit-immersive" size={16} />
+    </button>
+  {/if}
+
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <main
+    class="stage"
+    onclick={(e) => {
+      if (reader.sidebarOpen) reader.sidebarOpen = false;
+      const target = e.target as Element | null;
+      if (reader.selectedAyahKey && !target?.closest('path.ayahPolygon, button')) {
+        reader.selectedAyahKey = null;
+      }
+    }}
+  >
+    {#if loadError}
+      <div class="status-box">{loadError}</div>
+    {:else if !meta || !pages}
+      <div class="status-box">Загрузка Мусхафа…</div>
+    {:else}
+      <div class="reader-row">
+        <button
+          type="button"
+          class="nav-arrow nav-left"
+          disabled={!canNext}
+          onclick={() => reader.nextPage(isSpread)}
+          use:tooltip={{ text: 'Следующая страница', shortcut: '←', side: 'right' }}
+          aria-label="Следующая страница"
+        >
+          <Icon name="chevron-left" size={18} />
+        </button>
+
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          bind:this={viewportEl}
+          class="book-viewport"
+          ondblclick={onStageDblClick}
+        >
+          <div
+            bind:this={zoomLayerEl}
+            class="zoom-layer"
+            class:gesturing={isGesturing}
+            class:smooth={smoothTransform}
+          >
+            {#if isSpread && visiblePages().left}
+              {@const rPage = visiblePages().right}
+              {@const lPage = visiblePages().left!}
+              <div class="spread">
+                <div class="page-slot">
+                  <MushafPage
+                    pageNumber={lPage}
+                    verses={getPageVerses(pages, lPage)}
+                    nextPageFirstVerse={lPage < 604 ? getPageVerses(pages, lPage + 1)[0] ?? null : null}
+                    surahs={meta.surahs}
+                    side="left"
+                  />
+                </div>
+                <div class="page-slot">
+                  <MushafPage
+                    pageNumber={rPage}
+                    verses={getPageVerses(pages, rPage)}
+                    nextPageFirstVerse={rPage < 604 ? getPageVerses(pages, rPage + 1)[0] ?? null : null}
+                    surahs={meta.surahs}
+                    side="right"
+                  />
+                </div>
+              </div>
+            {:else}
+              {@const curPage = visiblePages().right}
+              <div class="single-wrap">
+                <MushafPage
+                  pageNumber={curPage}
+                  verses={getPageVerses(pages, curPage)}
+                  nextPageFirstVerse={curPage < 604 ? getPageVerses(pages, curPage + 1)[0] ?? null : null}
+                  surahs={meta.surahs}
+                  side="single"
+                />
+              </div>
+            {/if}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          class="nav-arrow nav-right"
+          disabled={!canPrev}
+          onclick={() => reader.prevPage(isSpread)}
+          use:tooltip={{ text: 'Предыдущая страница', shortcut: '→', side: 'left' }}
+          aria-label="Предыдущая страница"
+        >
+          <Icon name="chevron-right" size={18} />
+        </button>
+      </div>
+    {/if}
+  </main>
+
+  {#if meta && pages}
+    <AyahPanel {meta} onStepAyah={(d) => stepSelectedAyah(d, true)} />
+    <CommandPalette {meta} {pages} />
+  {/if}
+
+  {#if reader.toast}
+    <div class="toast" role="status" aria-live="polite">{reader.toast}</div>
+  {/if}
+</div>
+
+<style>
+  .shell {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    background: var(--surface);
+    overflow: hidden;
+  }
+
+  .topbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: var(--topbar-h);
+    z-index: 60;
+    background: var(--surface);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px 0 11px;
+  }
+
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .topbar-meta {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .topbar-title {
+    margin: 0;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .topbar-sub {
+    font-size: 12px;
+    color: var(--text-2);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .chrome-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--r-control);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-2);
+    transition: background-color 110ms var(--ease-out), color 110ms var(--ease-out);
+  }
+
+  .chrome-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .chrome-btn.active {
+    background: var(--accent-bg);
+    color: var(--accent);
+  }
+
+  /* Unified GPU-accelerated liquid sidebar: pure translate3d (100% smooth in WebKitGTK, 185ms) */
+  .left-dock {
+    position: fixed;
+    top: var(--topbar-h);
+    left: 0;
+    bottom: 0;
+    width: var(--sidebar-w);
+    z-index: 50;
+    background: var(--surface);
+    transform: translate3d(-296px, 0, 0);
+    pointer-events: none;
+    transition: transform 185ms var(--ease-out);
+    will-change: transform;
+  }
+
+  .left-dock.expanded {
+    transform: translate3d(0, 0, 0);
+    pointer-events: auto;
+  }
+
+  /* Leading border + top/bottom 10px concave rounded fillets locked to the right edge of .left-dock */
+  .dock-edge {
+    position: absolute;
+    top: 0;
+    right: -1px;
+    bottom: 8px;
+    width: 1px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 150ms var(--ease-out);
+  }
+
+  .left-dock.expanded .dock-edge {
+    opacity: 1;
+  }
+
+  .dock-hairline {
+    position: absolute;
+    top: 10px;
+    bottom: 10px;
+    left: 0;
+    width: 1px;
+    background: var(--edge-subtle);
+  }
+
+  .fillet {
+    position: absolute;
+    left: 0;
+    display: block;
+    overflow: visible;
+  }
+
+  .fillet-top {
+    top: 0;
+  }
+
+  .fillet-bottom {
+    bottom: 0;
+  }
+
+  .stage {
+    position: absolute;
+    top: var(--topbar-h);
+    left: var(--rail-w);
+    right: 8px;
+    bottom: 8px;
+    background: var(--canvas);
+    border: 1px solid var(--edge-subtle);
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .shell.immersive .stage {
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    border: none;
+    border-radius: 0;
+    padding: 10px 14px;
+  }
+
+  .exit-immersive-btn {
+    position: fixed;
+    top: 14px;
+    right: 14px;
+    z-index: 60;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--r-control);
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    color: var(--text-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0.45;
+    transition: opacity 110ms var(--ease-out), color 110ms, background-color 110ms;
+  }
+
+  .exit-immersive-btn:hover {
+    opacity: 1;
+    color: var(--text);
+    background: var(--hover);
+  }
+
+  .reader-row {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .nav-arrow {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 10;
+    width: 38px;
+    height: 44%;
+    min-height: 120px;
+    background: transparent;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-2);
+    opacity: 0.28;
+    transition: color 140ms var(--ease-out), opacity 140ms var(--ease-out), transform 140ms var(--ease-out);
+  }
+
+  .nav-arrow.nav-left {
+    left: 0;
+    justify-content: flex-start;
+    padding-left: 5px;
+  }
+
+  .nav-arrow.nav-right {
+    right: 0;
+    justify-content: flex-end;
+    padding-right: 5px;
+  }
+
+  .nav-arrow:hover:not(:disabled) {
+    background: transparent;
+    color: var(--text);
+    opacity: 0.9;
+  }
+
+  .nav-arrow:active:not(:disabled) {
+    transform: translateY(-50%) scale(0.92);
+  }
+
+  .nav-arrow:disabled {
+    opacity: 0.08;
+    cursor: default;
+  }
+
+  .book-viewport {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 100%;
+    container-type: size;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+
+  .zoom-layer {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    transform-origin: center center;
+    transform: translate3d(0, 0, 0) scale(0.5);
+    will-change: transform;
+  }
+
+  .zoom-layer.smooth {
+    transition: transform 180ms var(--ease-out);
+  }
+
+  /* 2x supersampled Medina Mushaf proportions (0.70 / 1.40) -> razor-sharp vector up to 200%+ with ZERO layout reflow! */
+  .spread {
+    display: flex;
+    align-items: stretch;
+    flex-shrink: 0;
+    width: calc(min(calc(100cqi - 24px), calc((100cqb - 20px) * 1.4)) * 2);
+    height: calc(min(calc(100cqb - 20px), calc((100cqi - 24px) / 1.4)) * 2);
+    border-radius: 16px;
+    box-shadow: var(--mushaf-shadow);
+  }
+
+  .page-slot {
+    flex: 1 1 50%;
+    min-width: 0;
+    height: 100%;
+  }
+
+  .single-wrap {
+    flex-shrink: 0;
+    width: calc(min(calc(100cqi - 24px), calc((100cqb - 20px) * 0.7)) * 2);
+    height: calc(min(calc(100cqb - 20px), calc((100cqi - 24px) / 0.7)) * 2);
+  }
+
+  .status-box {
+    margin: auto;
+    font-size: 14px;
+    color: var(--text-2);
+  }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 20px;
+    transform: translateX(-50%);
+    z-index: 100;
+    padding: 7px 13px;
+    border-radius: 8px;
+    background: var(--tooltip-bg);
+    color: var(--tooltip-fg);
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+    pointer-events: none;
+    animation: toast-in 120ms var(--ease-out);
+  }
+
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translate3d(-50%, 6px, 0);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(-50%, 0, 0);
+    }
+  }
+</style>

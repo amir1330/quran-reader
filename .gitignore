@@ -1,0 +1,10 @@
+node_modules/
+dist/
+src-tauri/target/
+.DS_Store
+*.log
+
+# Large downloadable offline Mushaf assets (reproducible via `bun run fetch-assets`)
+public/mushaf-svg/[0-9][0-9][0-9].svg
+public/fonts/qcf-v4/
+public/data/*.json

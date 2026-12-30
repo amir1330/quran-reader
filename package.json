@@ -1,0 +1,25 @@
+{
+  "name": "mushaf-reader",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "tauri": "tauri",
+    "fetch-data": "bun run scripts/fetch-quran-data.ts",
+    "fetch-assets": "bun run scripts/fetch-quran-data.ts && bun run scripts/fetch-kuliev-latest.ts && bun run scripts/fetch-tafsir-saadi.ts && bun run scripts/fetch-mushaf-svg.ts && bun run scripts/fetch-tajweed-v4.ts"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.5.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@tauri-apps/cli": "^2.5.0",
+    "svelte": "^5.28.0",
+    "svelte-check": "^4.1.5",
+    "typescript": "^5.8.0",
+    "vite": "^6.3.0"
+  }
+}

@@ -1,0 +1,204 @@
+:root {
+  /* Light theme — exact tokens from Penpot components/tokens */
+  --canvas: #f4efe4;
+  --surface: #fffcf5;
+  --surface-elevated: #fffcf5;
+  --edge: #e2daca;
+  --edge-subtle: rgba(226, 218, 202, 0.72);
+  --text: #1b1a17;
+  --text-2: #5c574c;
+  --accent: #0e6b52;
+  --accent-bg: #e7f0ea;
+  --accent-fg: #fffcf5;
+  --hover: #ece5d6;
+  --scrim: rgba(27, 26, 23, 0.34);
+
+  /* Mushaf artwork palette */
+  --mushaf-paper: #fffcf5;
+  --mushaf-green: #bfe8c2;
+  --mushaf-ink: #1b1a17;
+  --mushaf-gold: #b99a5b;
+  --mushaf-spine: #1b1a17;
+  --mushaf-shadow: 0 1px 2px rgba(27, 26, 23, 0.06), 0 10px 30px rgba(27, 26, 23, 0.06);
+
+  /* Tooltip */
+  --tooltip-bg: #1b1a17;
+  --tooltip-fg: #fffcf5;
+  --tooltip-kbd-bg: rgba(255, 252, 245, 0.14);
+
+  /* Typography */
+  --font-ui: 'Inter', 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-ar: 'Amiri', 'Amiri Quran', 'Scheherazade New', 'Traditional Arabic', serif;
+  --font-mushaf-modal: 'Noto Naskh Arabic', 'Amiri', serif;
+
+  /* Tajweed rule colors — light theme (balanced for warm paper #fffcf5) */
+  --tj-silent: #9c968b;
+  --tj-ghunnah: #158055;
+  --tj-ikhfa: #b86600;
+  --tj-idgham: #0e7a72;
+  --tj-idgham-mute: #7c7569;
+  --tj-iqlab: #1f64b8;
+  --tj-qalqalah: #0a7f96;
+  --tj-madd-1: #b85848;
+  --tj-madd-2: #c43b3b;
+  --tj-madd-3: #a61d24;
+  --tj-madd-4: #7f0f1a;
+
+  /* Geometry (4/8 grid) */
+  --topbar-h: 44px;
+  --rail-w: 8px;
+  --sidebar-w: 304px;
+  --r-control: 8px;
+  --r-panel: 10px;
+
+  /* Rich exponential ease-out motion (snappy 140-185ms, velvety deceleration tail) */
+  --ease-out: cubic-bezier(0.19, 1, 0.22, 1);
+  --dur-fast: 130ms;
+  --dur-med: 185ms;
+}
+
+:root[data-theme='dark'] {
+  --canvas: #14120e;
+  --surface: #1c1915;
+  --surface-elevated: #221e19;
+  --edge: #322d25;
+  --edge-subtle: rgba(50, 45, 37, 0.85);
+  --text: #ede8dd;
+  --text-2: #a69e8f;
+  --accent: #4fb88f;
+  --accent-bg: #222c24;
+  --accent-fg: #14120e;
+  --hover: #25211b;
+  --scrim: rgba(7, 6, 4, 0.56);
+
+  --mushaf-paper: #1c1915;
+  --mushaf-green: #2b5746;
+  --mushaf-ink: #ede8dd;
+  --mushaf-gold: #c2a36b;
+  --mushaf-spine: #0b0a08;
+  --mushaf-shadow: 0 2px 6px rgba(0, 0, 0, 0.35), 0 16px 36px rgba(0, 0, 0, 0.32);
+
+  --tooltip-bg: #ede8dd;
+  --tooltip-fg: #14120e;
+  --tooltip-kbd-bg: rgba(20, 18, 14, 0.12);
+
+  /* Tajweed rule colors — dark theme (high legibility on #221e19) */
+  --tj-silent: #7e776c;
+  --tj-ghunnah: #56d49b;
+  --tj-ikhfa: #f2aa4c;
+  --tj-idgham: #4fd1c5;
+  --tj-idgham-mute: #9b9387;
+  --tj-iqlab: #6bb2ff;
+  --tj-qalqalah: #4dd0e1;
+  --tj-madd-1: #eb8c7a;
+  --tj-madd-2: #f47174;
+  --tj-madd-3: #ff5c66;
+  --tj-madd-4: #ff3b4a;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: pan-x pan-y;
+}
+
+input,
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--edge);
+  border-radius: 99px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-2);
+}
+
+/* Global delayed tooltip layer */
+.mushaf-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  opacity: 0;
+  transform: translate3d(0, 3px, 0);
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+
+.mushaf-tooltip.visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+.mushaf-tooltip kbd {
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--tooltip-kbd-bg);
+  opacity: 0.9;
+}

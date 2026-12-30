@@ -1,0 +1,270 @@
+import type { MetaData, PageVerse, Surah } from './types';
+
+const ARABIC_DIGITS = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+
+export function toArabicIndic(n: number): string {
+  return String(n)
+    .split('')
+    .map((ch) => ARABIC_DIGITS[Number(ch)] ?? ch)
+    .join('');
+}
+
+let metaCache: MetaData | null = null;
+let pagesCache: PageVerse[][] | null = null;
+let translationCache: Record<string, string> | null = null;
+let translationPromise: Promise<Record<string, string>> | null = null;
+let tafsirCache: Record<string, string> | null = null;
+let tafsirPromise: Promise<Record<string, string>> | null = null;
+let tajweedCodesCache: Record<string, [number, string]> | null = null;
+let tajweedCodesPromise: Promise<Record<string, [number, string]>> | null = null;
+
+export async function loadCoreData(): Promise<{
+  meta: MetaData;
+  pages: PageVerse[][];
+}> {
+  if (metaCache && pagesCache) {
+    return { meta: metaCache, pages: pagesCache };
+  }
+  const [metaRes, pagesRes] = await Promise.all([
+    fetch('/data/meta.json'),
+    fetch('/data/pages-uthmani.json'),
+  ]);
+  if (!metaRes.ok || !pagesRes.ok) {
+    throw new Error('Не удалось загрузить локальные данные Мусхафа');
+  }
+  metaCache = (await metaRes.json()) as MetaData;
+  pagesCache = (await pagesRes.json()) as PageVerse[][];
+  return { meta: metaCache, pages: pagesCache };
+}
+
+export async function loadRussianTranslation(): Promise<Record<string, string>> {
+  if (translationCache) return translationCache;
+  if (!translationPromise) {
+    translationPromise = fetch('/data/translation-ru.json')
+      .then((r) => {
+        if (!r.ok) throw new Error('Не удалось загрузить перевод');
+        return r.json() as Promise<Record<string, string>>;
+      })
+      .then((data) => {
+        translationCache = data;
+        return data;
+      });
+  }
+  return translationPromise;
+}
+
+export async function loadTafsirSaadi(): Promise<Record<string, string>> {
+  if (tafsirCache) return tafsirCache;
+  if (!tafsirPromise) {
+    tafsirPromise = fetch('/data/tafsir-saadi-ru.json')
+      .then((r) => {
+        if (!r.ok) throw new Error('Не удалось загрузить тафсир');
+        return r.json() as Promise<Record<string, string>>;
+      })
+      .then((data) => {
+        tafsirCache = data;
+        return data;
+      });
+  }
+  return tafsirPromise;
+}
+
+export async function loadAyahV2Codes(): Promise<Record<string, [number, string]>> {
+  if (tajweedCodesCache) return tajweedCodesCache;
+  if (!tajweedCodesPromise) {
+    tajweedCodesPromise = fetch('/data/ayah-v2-codes.json')
+      .then((r) => {
+        if (!r.ok) throw new Error('Не удалось загрузить глифы таджвида');
+        return r.json() as Promise<Record<string, [number, string]>>;
+      })
+      .then((data) => {
+        tajweedCodesCache = data;
+        return data;
+      });
+  }
+  return tajweedCodesPromise;
+}
+
+/**
+ * Looks up Tafsir As-Saadi for (surah, ayah).
+ * In Quran.com API v4, As-Saadi stores grouped commentary under the LAST ayah of the group
+ * (e.g. 77:20-22 is stored under 77:22). If the exact key is absent, walk forward to find
+ * the group's commentary.
+ */
+export function lookupTafsirSaadi(
+  map: Record<string, string> | null,
+  s: number,
+  a: number
+): { text: string; groupedTo?: number } | null {
+  if (!map) return null;
+  const direct = map[`${s}:${a}`];
+  if (direct) return { text: direct };
+  for (let fwd = 1; fwd <= 10; fwd++) {
+    const next = map[`${s}:${a + fwd}`];
+    if (next) return { text: next, groupedTo: a + fwd };
+  }
+  return null;
+}
+
+export function getPageVerses(pages: PageVerse[][], pageNumber: number): PageVerse[] {
+  return pages[pageNumber - 1] ?? [];
+}
+
+export function findVerseText(
+  pages: PageVerse[][],
+  surahId: number,
+  ayahNum: number
+): { page: number; text: string } | null {
+  for (let i = 0; i < pages.length; i++) {
+    const list = pages[i];
+    for (let j = 0; j < list.length; j++) {
+      if (list[j].s === surahId && list[j].a === ayahNum) {
+        return { page: i + 1, text: list[j].t };
+      }
+    }
+  }
+  return null;
+}
+
+export interface PaletteItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  page: number;
+  ayah?: { s: number; a: number; text: string };
+}
+
+export function queryPalette(
+  rawQuery: string,
+  meta: MetaData,
+  pages: PageVerse[][],
+  translation: Record<string, string> | null
+): PaletteItem[] {
+  const q = rawQuery.trim();
+  if (!q) {
+    const kursi = findVerseText(pages, 2, 255);
+    return [
+      {
+        id: 'quick-kursi',
+        title: 'Аят 2:255 — «Аль-Бакара»',
+        subtitle: 'Аят аль-Курси · стр. 42',
+        page: 42,
+        ayah: kursi ? { s: 2, a: 255, text: kursi.text } : undefined,
+      },
+      {
+        id: 'quick-kahf',
+        title: 'Сура «Аль-Кахф»',
+        subtitle: '18 · Пещера · стр. 293',
+        page: meta.surahs[17]?.pages[0] ?? 293,
+      },
+      {
+        id: 'quick-yasin',
+        title: 'Сура «Я Син»',
+        subtitle: '36 · Йа Син · стр. 440',
+        page: meta.surahs[35]?.pages[0] ?? 440,
+      },
+      {
+        id: 'quick-mulk',
+        title: 'Сура «Аль-Мульк»',
+        subtitle: '67 · Власть · стр. 562',
+        page: meta.surahs[66]?.pages[0] ?? 562,
+      },
+    ];
+  }
+
+  const results: PaletteItem[] = [];
+
+  const verseMatch = q.match(/^(\d{1,3})\s*[:.\s]\s*(\d{1,3})$/);
+  if (verseMatch) {
+    const s = Number(verseMatch[1]);
+    const a = Number(verseMatch[2]);
+    const surah = meta.surahs[s - 1];
+    if (surah && a >= 1 && a <= surah.versesCount) {
+      const found = findVerseText(pages, s, a);
+      if (found) {
+        results.push({
+          id: `v-${s}-${a}`,
+          title: `Аят ${s}:${a} — «${surah.nameRu}»`,
+          subtitle: `Страница ${found.page}`,
+          page: found.page,
+          ayah: { s, a, text: found.text },
+        });
+      }
+    }
+  }
+
+  const numMatch = q.match(/^(\d{1,3})$/);
+  if (numMatch) {
+    const n = Number(numMatch[1]);
+    if (n >= 1 && n <= 604) {
+      const firstVerse = pages[n - 1]?.[0];
+      const surah = firstVerse ? meta.surahs[firstVerse.s - 1] : null;
+      results.push({
+        id: `p-${n}`,
+        title: `Страница ${n}`,
+        subtitle: surah ? `${surah.nameRu} · джуз ${firstVerse.j}` : 'Перейти на страницу',
+        page: n,
+      });
+    }
+    if (n >= 1 && n <= 114) {
+      const surah = meta.surahs[n - 1];
+      results.push({
+        id: `s-num-${n}`,
+        title: `Сура ${n}. ${surah.nameRu}`,
+        subtitle: `${surah.meaningRu} · ${surah.versesCount} аятов · стр. ${surah.pages[0]}`,
+        page: surah.pages[0],
+      });
+    }
+    if (n >= 1 && n <= 30) {
+      const juz = meta.juzs[n - 1];
+      results.push({
+        id: `j-num-${n}`,
+        title: `Джуз ${n}`,
+        subtitle: `С суры «${juz.surahNameRu}» · стр. ${juz.startPage}`,
+        page: juz.startPage,
+      });
+    }
+  }
+
+  const lower = q.toLowerCase();
+  const matchedSurahs: Surah[] = meta.surahs.filter(
+    (s) =>
+      s.nameRu.toLowerCase().includes(lower) ||
+      s.meaningRu.toLowerCase().includes(lower) ||
+      s.nameEn.toLowerCase().includes(lower) ||
+      s.nameAr.includes(q)
+  );
+  for (const s of matchedSurahs.slice(0, 6)) {
+    results.push({
+      id: `s-${s.id}`,
+      title: `Сура «${s.nameRu}»`,
+      subtitle: `${s.id} · ${s.meaningRu} · стр. ${s.pages[0]}`,
+      page: s.pages[0],
+    });
+  }
+
+  if (translation && lower.length >= 3 && results.length < 12) {
+    let foundCount = 0;
+    for (let pIdx = 0; pIdx < pages.length && foundCount < 8; pIdx++) {
+      for (const v of pages[pIdx]) {
+        const key = `${v.s}:${v.a}`;
+        const tr = translation[key];
+        if (tr && tr.toLowerCase().includes(lower)) {
+          const surah = meta.surahs[v.s - 1];
+          const snippet = tr.length > 88 ? tr.slice(0, 88).trim() + '…' : tr;
+          results.push({
+            id: `tr-${key}`,
+            title: `${surah.nameRu} ${key}`,
+            subtitle: snippet,
+            page: pIdx + 1,
+            ayah: { s: v.s, a: v.a, text: v.t },
+          });
+          foundCount++;
+          if (foundCount >= 8) break;
+        }
+      }
+    }
+  }
+
+  return results.slice(0, 12);
+}
