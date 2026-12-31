@@ -1,7 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { loadRussianTranslation, loadTafsirSaadi } from '../lib/data';
-  import { directionalPop, scrimFade } from '../lib/motion';
   import {
     buildQuranSearchIndexAsync,
     searchQuran,
@@ -52,8 +51,39 @@
     }
   });
 
+  const defaultQuickItems = $derived<SearchResultItem[]>([
+    {
+      id: 'quick-kursi',
+      kind: 'ayah',
+      title: 'Аят 2:255 — «Аль-Бакара»',
+      subtitle: 'Аят аль-Курси · стр. 42',
+      page: 42,
+    },
+    {
+      id: 'quick-kahf',
+      kind: 'surah',
+      title: 'Сура «Аль-Кахф»',
+      subtitle: '18 · Пещера · стр. 293',
+      page: meta.surahs[17]?.pages[0] ?? 293,
+    },
+    {
+      id: 'quick-yasin',
+      kind: 'surah',
+      title: 'Сура «Я Син»',
+      subtitle: '36 · Йа Син · стр. 440',
+      page: meta.surahs[35]?.pages[0] ?? 440,
+    },
+    {
+      id: 'quick-mulk',
+      kind: 'surah',
+      title: 'Сура «Аль-Мульк»',
+      subtitle: '67 · Власть · стр. 562',
+      page: meta.surahs[66]?.pages[0] ?? 562,
+    },
+  ]);
+
   const items = $derived<SearchResultItem[]>(
-    searchIndex ? searchQuran(query, meta, searchIndex) : []
+    searchIndex ? searchQuran(query, meta, searchIndex) : query.trim() ? [] : defaultQuickItems
   );
 
   // Reset selection & scroll to top whenever query changes
@@ -163,119 +193,176 @@
   }
 </script>
 
-{#if reader.paletteOpen}
-  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+<!-- Always-mounted GPU scrim + Fluid Liquid Search Dock merged into topbar (ZERO mount blink!) -->
+<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+<div
+  class="scrim"
+  class:open={reader.paletteOpen}
+  onclick={() => (reader.paletteOpen = false)}
+  aria-hidden={!reader.paletteOpen}
+>
   <div
-    class="scrim"
-    onclick={() => (reader.paletteOpen = false)}
-    transition:scrimFade={{ duration: 145 }}
+    class="palette"
+    class:open={reader.paletteOpen}
+    role="dialog"
+    aria-modal="true"
+    aria-label="Быстрый переход и поиск"
+    onclick={(e) => e.stopPropagation()}
   >
-    <div
-      class="palette"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Быстрый переход и поиск"
-      onclick={(e) => e.stopPropagation()}
-      transition:directionalPop={{ duration: 170, origin: 'top right', x: 10, y: -10, startScale: 0.94 }}
-    >
-      <div class="input-row">
-        <span class="search-icon"><Icon name="search" size={16} /></span>
-        <input
-          bind:this={inputEl}
-          type="text"
-          class="palette-input"
-          placeholder="Аят 2:255, сура, поиск по-русски, по-арабски или по смыслу..."
-          bind:value={query}
-          onkeydown={onKeydown}
-        />
-        <kbd class="esc-hint">Esc</kbd>
-        <button
-          type="button"
-          class="mobile-close-btn"
-          onclick={() => (reader.paletteOpen = false)}
-          aria-label="Закрыть поиск"
-        >
-          <Icon name="close" size={18} />
-        </button>
-      </div>
+    <!-- Concave 10px liquid fillets connecting search dock seamlessly to topbar -->
+    <svg class="dock-fillet fillet-tl" width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
+      <path d="M 11 0 L 0 0 A 10 10 0 0 1 10 10 L 11 11 Z" fill="var(--surface)" />
+      <path d="M 0 0.5 A 10 10 0 0 1 10.5 11" fill="none" stroke="var(--edge-subtle)" stroke-width="1" />
+    </svg>
+    <svg class="dock-fillet fillet-tr" width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
+      <path d="M 0 0 L 11 0 A 10 10 0 0 0 1 10 L 0 11 Z" fill="var(--surface)" />
+      <path d="M 11 0.5 A 10 10 0 0 0 0.5 11" fill="none" stroke="var(--edge-subtle)" stroke-width="1" />
+    </svg>
 
-      <div class="results-section">
-        <div class="group-label">
-          {#if query.trim()}
-            РЕЗУЛЬТАТЫ{#if items.length > 0} · {items.length}{/if}
-          {:else}
-            ПЕРЕЙТИ
-          {/if}
-        </div>
+    <div class="input-row">
+      <span class="search-icon"><Icon name="search" size={16} /></span>
+      <input
+        bind:this={inputEl}
+        type="text"
+        class="palette-input"
+        placeholder="Аят 2:255, сура, поиск по-русски, по-арабски или по смыслу..."
+        bind:value={query}
+        tabindex={reader.paletteOpen ? 0 : -1}
+        onkeydown={onKeydown}
+      />
+      <kbd class="esc-hint">Esc</kbd>
+      <button
+        type="button"
+        class="mobile-close-btn"
+        tabindex={reader.paletteOpen ? 0 : -1}
+        onclick={() => (reader.paletteOpen = false)}
+        aria-label="Закрыть поиск"
+      >
+        <Icon name="close" size={18} />
+      </button>
+    </div>
 
-        {#if items.length === 0}
-          <div class="empty">По запросу «{query}» ничего не найдено</div>
+    <div class="results-section">
+      <div class="group-label">
+        {#if query.trim()}
+          РЕЗУЛЬТАТЫ{#if items.length > 0} · {items.length}{/if}
         {:else}
-          <div class="results-list" role="listbox" bind:this={listEl}>
-            {#each items as item, idx (item.id)}
-              <button
-                type="button"
-                role="option"
-                data-idx={idx}
-                aria-selected={idx === selectedIdx}
-                class="result-row"
-                class:selected={idx === selectedIdx}
-                onmouseenter={() => (selectedIdx = idx)}
-                onclick={() => choose(item)}
-              >
-                <div class="result-text">
-                  <div class="result-head">
-                    <span class="result-title">{item.title}</span>
-                    {#if item.badge}
-                      <span class="result-badge">{item.badge}</span>
-                    {/if}
-                  </div>
-                  {#if item.arabicSnippet}
-                    <div class="result-arabic" dir="rtl" lang="ar">{item.arabicSnippet}</div>
-                  {/if}
-                  {#if item.subtitle}
-                    <div class="result-sub">
-                      {#each splitHighlight(item.subtitle, item.highlightTerms) as part}
-                        {#if part.match}
-                          <mark class="hl">{part.text}</mark>
-                        {:else}
-                          {part.text}
-                        {/if}
-                      {/each}
-                    </div>
-                  {/if}
-                </div>
-                {#if idx === selectedIdx}
-                  <span class="enter-hint" aria-hidden="true">↵</span>
-                {/if}
-              </button>
-            {/each}
-          </div>
+          ПЕРЕЙТИ
         {/if}
       </div>
+
+      {#if items.length === 0}
+        <div class="empty">По запросу «{query}» ничего не найдено</div>
+      {:else}
+        <div class="results-list" role="listbox" bind:this={listEl}>
+          {#each items as item, idx (item.id)}
+            <button
+              type="button"
+              role="option"
+              data-idx={idx}
+              aria-selected={idx === selectedIdx}
+              tabindex={reader.paletteOpen ? 0 : -1}
+              class="result-row"
+              class:selected={idx === selectedIdx}
+              onmouseenter={() => (selectedIdx = idx)}
+              onclick={() => choose(item)}
+            >
+              <div class="result-text">
+                <div class="result-head">
+                  <span class="result-title">{item.title}</span>
+                  {#if item.badge}
+                    <span class="result-badge">{item.badge}</span>
+                  {/if}
+                </div>
+                {#if item.arabicSnippet}
+                  <div class="result-arabic" dir="rtl" lang="ar">{item.arabicSnippet}</div>
+                {/if}
+                {#if item.subtitle}
+                  <div class="result-sub">
+                    {#each splitHighlight(item.subtitle, item.highlightTerms) as part}
+                      {#if part.match}
+                        <mark class="hl">{part.text}</mark>
+                      {:else}
+                        {part.text}
+                      {/if}
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+              {#if idx === selectedIdx}
+                <span class="enter-hint" aria-hidden="true">↵</span>
+              {/if}
+            </button>
+          {/each}
+        </div>
+      {/if}
     </div>
   </div>
-{/if}
+</div>
 
 <style>
   .scrim {
     position: fixed;
-    inset: 0;
-    z-index: 90;
+    top: var(--topbar-h);
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 88;
     background: var(--scrim);
     display: flex;
     align-items: flex-start;
     justify-content: center;
-    padding: min(14vh, 120px) 20px 24px;
+    padding: 0 20px 24px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 210ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: opacity;
+    backface-visibility: hidden;
   }
 
+  .scrim.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* Fluid Liquid Search Dock merged seamlessly into topbar */
   .palette {
+    position: relative;
     width: min(580px, 100%);
-    background: var(--surface-elevated);
-    border: 1px solid var(--edge);
-    border-radius: var(--r-panel);
-    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.24);
-    overflow: hidden;
+    background: var(--surface);
+    border-left: 1px solid var(--edge-subtle);
+    border-right: 1px solid var(--edge-subtle);
+    border-bottom: 1px solid var(--edge-subtle);
+    border-radius: 0 0 14px 14px;
+    transform-origin: top center;
+    transform: translate3d(0, -14px, 0) scale(0.97);
+    opacity: 0;
+    transition:
+      transform 195ms var(--ease-out),
+      opacity 170ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform, opacity;
+    backface-visibility: hidden;
+  }
+
+  .palette.open {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+  }
+
+  .dock-fillet {
+    position: absolute;
+    top: 0;
+    display: block;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  .fillet-tl {
+    left: -10px;
+  }
+
+  .fillet-tr {
+    right: -10px;
   }
 
   .input-row {
@@ -424,14 +511,23 @@
     display: none;
   }
 
-  /* Mobile full-width search sheet (<= 720px) */
+  /* Mobile full-width fluid liquid search dock flush to topbar (<= 720px) */
   @media (max-width: 720px) {
     .scrim {
-      padding: 8px 10px 16px;
+      top: 52px;
+      padding: 0;
     }
 
     .palette {
-      border-radius: 14px;
+      width: 100%;
+      border-left: none;
+      border-right: none;
+      border-radius: 0 0 16px 16px;
+      transform-origin: top right;
+    }
+
+    .dock-fillet {
+      display: none;
     }
 
     .input-row {

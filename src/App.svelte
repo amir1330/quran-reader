@@ -18,6 +18,7 @@
   let windowWidth = $state(1280);
   let viewportEl = $state<HTMLDivElement | null>(null);
   let zoomLayerEl = $state<HTMLDivElement | null>(null);
+  let carouselEl = $state<HTMLDivElement | null>(null);
 
   // Pure GPU transform pan/zoom state (zero layout reflow, zero glitch!)
   let panX = $state(0);
@@ -190,63 +191,38 @@
         e.preventDefault();
         isGesturing = true;
         smoothTransform = false;
-        // Fluid 1:1 damped drag feedback with gentle fade as page moves
-        applyTransformDom(1, dx * 0.65, 0);
-        if (zoomLayerEl) {
-          const fade = Math.max(0.55, 1 - Math.abs(dx) / 520);
-          zoomLayerEl.style.opacity = fade.toFixed(3);
+        // Clamp edge resistance at page 1 / 604
+        const blocked = (dx > 0 && !canNext) || (dx < 0 && !canPrev);
+        const effDx = blocked ? dx * 0.22 : dx;
+        if (carouselEl && !isSpread) {
+          // 1:1 finger-glued 3-slot ViewPager (inside 2x supersampled layer -> multiply by SUPERSAMPLE)
+          carouselEl.style.transition = 'none';
+          carouselEl.style.transform = `translate3d(calc(-33.3333% + ${(effDx * SUPERSAMPLE).toFixed(1)}px), 0, 0)`;
+        } else {
+          applyTransformDom(1, effDx * 0.6, 0);
         }
       }
     }
   }
 
-  let pageSwipeAnimating = false;
+  let pageSwipeSettling = false;
 
-  function animatePageSwipeTransition(direction: 'right' | 'left', turnFn: () => void) {
-    if (!zoomLayerEl || pageSwipeAnimating) {
-      turnFn();
+  function settlePageCarousel(targetPercent: string, onDone?: () => void) {
+    if (!carouselEl) {
+      onDone?.();
       return;
     }
-    pageSwipeAnimating = true;
-    const outX = direction === 'right' ? windowWidth * 0.42 : -windowWidth * 0.42;
-    const inX = direction === 'right' ? -windowWidth * 0.24 : windowWidth * 0.24;
-
-    // 1. Glide outgoing page smoothly out
-    zoomLayerEl.style.transition = 'transform 130ms cubic-bezier(0.22, 1, 0.36, 1), opacity 120ms ease-out';
-    applyTransformDom(1, outX, 0);
-    zoomLayerEl.style.opacity = '0';
-
+    pageSwipeSettling = true;
+    carouselEl.style.transition = 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1)';
+    carouselEl.style.transform = `translate3d(${targetPercent}, 0, 0)`;
     setTimeout(() => {
-      turnFn();
-      if (!zoomLayerEl) {
-        pageSwipeAnimating = false;
-        return;
+      if (onDone) onDone();
+      if (carouselEl) {
+        carouselEl.style.transition = 'none';
+        carouselEl.style.transform = 'translate3d(-33.3333%, 0, 0)';
       }
-      // 2. Position incoming page on opposite side (instant, invisible)
-      zoomLayerEl.style.transition = 'none';
-      applyTransformDom(1, inX, 0);
-      zoomLayerEl.style.opacity = '0';
-
-      // 3. Glide incoming page smoothly into center
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          if (!zoomLayerEl) {
-            pageSwipeAnimating = false;
-            return;
-          }
-          zoomLayerEl.style.transition = 'transform 195ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out';
-          applyTransformDom(1, 0, 0);
-          zoomLayerEl.style.opacity = '1';
-          setTimeout(() => {
-            if (zoomLayerEl) {
-              zoomLayerEl.style.transition = '';
-              zoomLayerEl.style.opacity = '';
-            }
-            pageSwipeAnimating = false;
-          }, 205);
-        });
-      });
-    }, 125);
+      pageSwipeSettling = false;
+    }, 195);
   }
 
   function onViewportTouchEnd(e: TouchEvent) {
@@ -283,8 +259,9 @@
       const velocity = Math.abs(dx) / dt;
       const shouldTurn =
         isGesturing &&
+        !pageSwipeSettling &&
         Math.abs(dx) > Math.abs(dy) * 1.15 &&
-        (Math.abs(dx) > 46 || (Math.abs(dx) > 22 && velocity > 0.35));
+        (Math.abs(dx) > 48 || (Math.abs(dx) > 22 && velocity > 0.35));
 
       isGesturing = false;
       touchMode = 'none';
@@ -293,10 +270,17 @@
         const dir = dx > 0 ? 'right' : 'left';
         const canTurn = dir === 'right' ? canNext : canPrev;
         if (canTurn) {
-          animatePageSwipeTransition(dir, () => {
+          if (carouselEl && !isSpread) {
+            // Single continuous settle onto the already-visible adjacent page (ZERO second animation!)
+            settlePageCarousel(dir === 'right' ? '0%' : '-66.6667%', () => {
+              if (dir === 'right') reader.nextPage(false);
+              else reader.prevPage(false);
+            });
+          } else {
             if (dir === 'right') reader.nextPage(isSpread);
             else reader.prevPage(isSpread);
-          });
+            applyTransformDom(1, 0, 0);
+          }
           return;
         }
       } else if (Math.abs(dx) < 10 && Math.abs(dy) < 10 && dt < 260) {
@@ -309,16 +293,14 @@
         }
       }
 
-      // Spring smoothly back to center if threshold not crossed
-      if (zoomLayerEl) {
-        zoomLayerEl.style.transition = 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease-out';
+      // Spring smoothly back to center
+      if (carouselEl && !isSpread) {
+        settlePageCarousel('-33.3333%');
+      } else {
+        smoothTransform = true;
         applyTransformDom(reader.zoom, panX, panY);
-        zoomLayerEl.style.opacity = '1';
         setTimeout(() => {
-          if (zoomLayerEl) {
-            zoomLayerEl.style.transition = '';
-            zoomLayerEl.style.opacity = '';
-          }
+          smoothTransform = false;
         }, 185);
       }
     }
@@ -334,6 +316,17 @@
     }
     return flat;
   });
+
+  function getNeighborAyah(delta: -1 | 1): { s: number; a: number; text: string; page: number } | null {
+    if (!reader.activeAyah) return null;
+    const flat = allAyahs();
+    if (flat.length === 0) return null;
+    const key = `${reader.activeAyah.s}:${reader.activeAyah.a}`;
+    const idx = flat.findIndex((x) => x.key === key);
+    if (idx < 0) return null;
+    const target = flat[idx + delta];
+    return target ? { s: target.s, a: target.a, text: target.text, page: target.page } : null;
+  }
 
   function stepSelectedAyah(delta: -1 | 1, openModal: boolean) {
     const flat = allAyahs();
@@ -754,7 +747,7 @@
       <div class="topbar-right">
         <button
           type="button"
-          class="chrome-btn"
+          class="chrome-btn search-btn-mobile-only"
           onclick={() => {
             reader.settingsOpen = false;
             reader.paletteOpen = true;
@@ -889,13 +882,42 @@
             {:else}
               {@const curPage = visiblePages().right}
               <div class="single-wrap">
-                <MushafPage
-                  pageNumber={curPage}
-                  verses={getPageVerses(pages, curPage)}
-                  nextPageFirstVerse={curPage < 604 ? getPageVerses(pages, curPage + 1)[0] ?? null : null}
-                  surahs={meta.surahs}
-                  side="single"
-                />
+                <div bind:this={carouselEl} class="single-carousel">
+                  <!-- Left slot (RTL next page: curPage + 1) -->
+                  <div class="carousel-slot">
+                    {#if curPage < 604}
+                      <MushafPage
+                        pageNumber={curPage + 1}
+                        verses={getPageVerses(pages, curPage + 1)}
+                        nextPageFirstVerse={curPage + 1 < 604 ? getPageVerses(pages, curPage + 2)[0] ?? null : null}
+                        surahs={meta.surahs}
+                        side="single"
+                      />
+                    {/if}
+                  </div>
+                  <!-- Center slot (current page) -->
+                  <div class="carousel-slot">
+                    <MushafPage
+                      pageNumber={curPage}
+                      verses={getPageVerses(pages, curPage)}
+                      nextPageFirstVerse={curPage < 604 ? getPageVerses(pages, curPage + 1)[0] ?? null : null}
+                      surahs={meta.surahs}
+                      side="single"
+                    />
+                  </div>
+                  <!-- Right slot (RTL previous page: curPage - 1) -->
+                  <div class="carousel-slot">
+                    {#if curPage > 1}
+                      <MushafPage
+                        pageNumber={curPage - 1}
+                        verses={getPageVerses(pages, curPage - 1)}
+                        nextPageFirstVerse={getPageVerses(pages, curPage)[0] ?? null}
+                        surahs={meta.surahs}
+                        side="single"
+                      />
+                    {/if}
+                  </div>
+                </div>
               </div>
             {/if}
           </div>
@@ -916,7 +938,7 @@
   </main>
 
   {#if meta && pages}
-    <AyahPanel {meta} onStepAyah={(d) => stepSelectedAyah(d, true)} />
+    <AyahPanel {meta} {getNeighborAyah} onStepAyah={(d) => stepSelectedAyah(d, true)} />
     <CommandPalette {meta} {pages} />
   {/if}
 
@@ -985,6 +1007,11 @@
     display: flex;
     align-items: center;
     gap: 4px;
+  }
+
+  /* On desktop, Search is keyboard-only (Ctrl+K); on mobile, keep the Search icon button */
+  .chrome-btn.search-btn-mobile-only {
+    display: none;
   }
 
   .chrome-btn {
@@ -1219,6 +1246,23 @@
     flex-shrink: 0;
     width: calc(min(calc(100cqi - 24px), calc((100cqb - 20px) * 0.7)) * 2);
     height: calc(min(calc(100cqb - 20px), calc((100cqi - 24px) / 0.7)) * 2);
+    overflow: hidden;
+  }
+
+  .single-carousel {
+    display: flex;
+    width: 300%;
+    height: 100%;
+    transform: translate3d(-33.3333%, 0, 0);
+    will-change: transform;
+    backface-visibility: hidden;
+  }
+
+  .carousel-slot {
+    flex: 0 0 33.3333%;
+    width: 33.3333%;
+    height: 100%;
+    min-width: 0;
   }
 
   .status-box {
@@ -1263,7 +1307,10 @@
     .topbar {
       height: 52px;
       padding: 0 8px;
-      border-bottom: 1px solid var(--edge-subtle);
+    }
+
+    .chrome-btn.search-btn-mobile-only {
+      display: inline-flex;
     }
 
     .topbar-left {
@@ -1317,10 +1364,15 @@
       width: min(84vw, 320px);
       transform: translate3d(-100%, 0, 0);
       backface-visibility: hidden;
-      box-shadow: 12px 0 32px rgba(0, 0, 0, 0.28);
+      border-right: 1px solid var(--edge-subtle);
     }
 
+    /* Keep fluid 10px concave liquid fillet connecting sidebar to topbar on mobile TOO! */
     .dock-edge {
+      bottom: 0;
+    }
+
+    .fillet-bottom {
       display: none;
     }
 

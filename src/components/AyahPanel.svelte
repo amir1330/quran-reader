@@ -5,7 +5,6 @@
     loadTafsirSaadi,
     lookupTafsirSaadi,
   } from '../lib/data';
-  import { directionalPop, scrimFade } from '../lib/motion';
   import { reader } from '../lib/state.svelte';
   import {
     ensureTajweedFontCss,
@@ -14,15 +13,16 @@
     preloadTajweedFont,
   } from '../lib/tajweed-font';
   import { tooltip } from '../lib/tooltip';
-  import type { MetaData } from '../lib/types';
+  import type { ActiveAyah, MetaData } from '../lib/types';
   import Icon from './Icon.svelte';
 
   interface Props {
     meta: MetaData;
+    getNeighborAyah: (delta: -1 | 1) => ActiveAyah | null;
     onStepAyah: (delta: -1 | 1) => void;
   }
 
-  let { meta, onStepAyah }: Props = $props();
+  let { meta, getNeighborAyah, onStepAyah }: Props = $props();
 
   let translationMap = $state<Record<string, string> | null>(null);
   let tafsirMap = $state<Record<string, string> | null>(null);
@@ -30,11 +30,116 @@
   let loading = $state(false);
   let copied = $state(false);
   let bodyEl = $state<HTMLDivElement | null>(null);
-  let slideTrackEl = $state<HTMLDivElement | null>(null);
+  let carouselEl = $state<HTMLDivElement | null>(null);
   let panelEl = $state<HTMLDivElement | null>(null);
   let scrimEl = $state<HTMLDivElement | null>(null);
 
-  // ---- Mobile Bottom Sheet Gestures (drag down to dismiss + fluid 1:1 slide-out/slide-in ayah swipe) ----
+  // Keep last displayed ayah briefly during close transition so content never disappears mid-fade
+  let displayAyah = $state<ActiveAyah | null>(null);
+  const isOpen = $derived(Boolean(reader.activeAyah));
+
+  $effect(() => {
+    if (reader.activeAyah) {
+      displayAyah = reader.activeAyah;
+      // Clear any inline drag transform when opening
+      if (panelEl) {
+        panelEl.style.transition = '';
+        panelEl.style.transform = '';
+      }
+      if (scrimEl) {
+        scrimEl.style.transition = '';
+        scrimEl.style.opacity = '';
+      }
+    }
+  });
+
+  $effect(() => {
+    const _key = displayAyah ? `${displayAyah.s}:${displayAyah.a}` : '';
+    if (_key && bodyEl) {
+      bodyEl.scrollTop = 0;
+    }
+  });
+
+  $effect(() => {
+    if (reader.activeAyah && (!translationMap || !tafsirMap || !v2CodesMap) && !loading) {
+      loading = true;
+      Promise.all([
+        translationMap ? Promise.resolve(translationMap) : loadRussianTranslation(),
+        tafsirMap ? Promise.resolve(tafsirMap) : loadTafsirSaadi(),
+        v2CodesMap ? Promise.resolve(v2CodesMap) : loadAyahV2Codes(),
+      ])
+        .then(([tr, tf, v2]) => {
+          translationMap = tr;
+          tafsirMap = tf;
+          v2CodesMap = v2;
+        })
+        .finally(() => {
+          loading = false;
+        });
+    }
+  });
+
+  const activeSurah = $derived(displayAyah ? meta.surahs[displayAyah.s - 1] : null);
+  const verseKey = $derived(displayAyah ? `${displayAyah.s}:${displayAyah.a}` : '');
+  const isFav = $derived(verseKey ? reader.isFavorite(verseKey) : false);
+
+  const nextAyah = $derived(reader.activeAyah ? getNeighborAyah(1) : null);
+  const prevAyah = $derived(reader.activeAyah ? getNeighborAyah(-1) : null);
+
+  function getAyahView(ayah: ActiveAyah | null) {
+    if (!ayah) return null;
+    const key = `${ayah.s}:${ayah.a}`;
+    const v2 = v2CodesMap ? (v2CodesMap[key] ?? null) : null;
+    const fontPage = v2 ? v2[0] : ayah.page;
+    let glyphs = '';
+    if (v2) {
+      const tokens = v2[1].trim().split(' ');
+      glyphs = tokens.length > 1 ? tokens.slice(0, -1).join(' ') : v2[1];
+    }
+    return {
+      ayah,
+      key,
+      fontPage,
+      glyphs,
+      useV4: Boolean(fontPage && glyphs),
+      fontFamily: fontPage ? `'${getTajweedFontFamily(fontPage)}', var(--font-mushaf-modal)` : '',
+      translation: translationMap ? (translationMap[key] ?? '') : '',
+      tafsir: lookupTafsirSaadi(tafsirMap, ayah.s, ayah.a),
+    };
+  }
+
+  const curView = $derived(getAyahView(displayAyah));
+  const nextView = $derived(getAyahView(nextAyah));
+  const prevView = $derived(getAyahView(prevAyah));
+
+  $effect(() => {
+    const pagesToEnsure = [curView?.fontPage, nextView?.fontPage, prevView?.fontPage];
+    for (const fp of pagesToEnsure) {
+      if (fp) {
+        ensureTajweedFontCss(fp);
+        preloadTajweedFont(fp);
+      }
+    }
+  });
+
+  async function copyAyah() {
+    if (!displayAyah || !activeSurah || !curView) return;
+    const parts = [
+      displayAyah.text,
+      reader.showTranslation ? curView.translation : '',
+      `— Коран, ${activeSurah.nameRu} (${verseKey})`,
+    ].filter(Boolean);
+    try {
+      await navigator.clipboard.writeText(parts.join('\n\n'));
+      copied = true;
+      reader.showToast('Аят скопирован');
+      setTimeout(() => (copied = false), 1400);
+    } catch {
+      reader.showToast('Не удалось скопировать');
+    }
+  }
+
+  // ---- True 1-motion Mobile Gestures: drag down to dismiss + 3-slot ViewPager horizontal ayah swipe ----
   let sheetGesture: 'none' | 'pending' | 'dismiss' | 'swipe-x' | 'scroll' = 'none';
   let touchStartX = 0;
   let touchStartY = 0;
@@ -42,11 +147,29 @@
   let currentDragY = 0;
   let currentDragX = 0;
   let startedInHeader = false;
-  let ayahSlideAnimating = false;
+  let ayahSettling = false;
 
   const isMobileViewport = () => typeof window !== 'undefined' && window.innerWidth <= 720;
 
-  function resetSheetTransform(animate: boolean) {
+  function settleAyahCarousel(targetPercent: string, onDone?: () => void) {
+    if (!carouselEl) {
+      onDone?.();
+      return;
+    }
+    ayahSettling = true;
+    carouselEl.style.transition = 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1)';
+    carouselEl.style.transform = `translate3d(${targetPercent}, 0, 0)`;
+    setTimeout(() => {
+      if (onDone) onDone();
+      if (carouselEl) {
+        carouselEl.style.transition = 'none';
+        carouselEl.style.transform = 'translate3d(-33.3333%, 0, 0)';
+      }
+      ayahSettling = false;
+    }, 195);
+  }
+
+  function resetSheetDismiss(animate: boolean) {
     if (panelEl) {
       panelEl.style.transition = animate ? 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
       panelEl.style.transform = 'translate3d(0, 0, 0)';
@@ -57,81 +180,17 @@
     }
     if (animate) {
       setTimeout(() => {
-        if (panelEl) panelEl.style.transition = '';
+        if (panelEl) {
+          panelEl.style.transition = '';
+          panelEl.style.transform = '';
+        }
         if (scrimEl) scrimEl.style.transition = '';
       }, 200);
     }
   }
 
-  function resetTrackTransform(animate: boolean) {
-    if (!slideTrackEl) return;
-    slideTrackEl.style.transition = animate
-      ? 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 170ms ease-out'
-      : 'none';
-    slideTrackEl.style.transform = 'translate3d(0, 0, 0)';
-    slideTrackEl.style.opacity = '1';
-    if (animate) {
-      setTimeout(() => {
-        if (slideTrackEl) {
-          slideTrackEl.style.transition = '';
-          slideTrackEl.style.opacity = '';
-        }
-      }, 200);
-    }
-  }
-
-  function animateAyahSwipe(direction: 'right' | 'left', delta: -1 | 1) {
-    if (!slideTrackEl || ayahSlideAnimating) {
-      onStepAyah(delta);
-      return;
-    }
-    ayahSlideAnimating = true;
-    const w = slideTrackEl.clientWidth || 360;
-    const outX = direction === 'right' ? w * 0.55 : -w * 0.55;
-    const inX = direction === 'right' ? -w * 0.35 : w * 0.35;
-
-    // 1. Glide outgoing ayah smoothly out in swipe direction
-    slideTrackEl.style.transition =
-      'transform 125ms cubic-bezier(0.22, 1, 0.36, 1), opacity 115ms ease-out';
-    slideTrackEl.style.transform = `translate3d(${outX.toFixed(1)}px, 0, 0)`;
-    slideTrackEl.style.opacity = '0';
-
-    setTimeout(() => {
-      onStepAyah(delta);
-      if (!slideTrackEl) {
-        ayahSlideAnimating = false;
-        return;
-      }
-      // 2. Position incoming ayah on the opposite side (instant, invisible)
-      slideTrackEl.style.transition = 'none';
-      slideTrackEl.style.transform = `translate3d(${inX.toFixed(1)}px, 0, 0)`;
-      slideTrackEl.style.opacity = '0';
-
-      // 3. Glide incoming ayah smoothly into place
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          if (!slideTrackEl) {
-            ayahSlideAnimating = false;
-            return;
-          }
-          slideTrackEl.style.transition =
-            'transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out';
-          slideTrackEl.style.transform = 'translate3d(0, 0, 0)';
-          slideTrackEl.style.opacity = '1';
-          setTimeout(() => {
-            if (slideTrackEl) {
-              slideTrackEl.style.transition = '';
-              slideTrackEl.style.opacity = '';
-            }
-            ayahSlideAnimating = false;
-          }, 210);
-        });
-      });
-    }, 120);
-  }
-
   function onSheetTouchStart(e: TouchEvent) {
-    if (e.touches.length !== 1 || ayahSlideAnimating) {
+    if (e.touches.length !== 1 || ayahSettling) {
       sheetGesture = 'none';
       return;
     }
@@ -160,7 +219,11 @@
       if (Math.hypot(dx, dy) < 8) return;
       if (Math.abs(dx) > Math.abs(dy) * 1.15) {
         sheetGesture = 'swipe-x';
-      } else if (dy > 0 && isMobileViewport() && (startedInHeader || (bodyEl ? bodyEl.scrollTop <= 1 : true))) {
+      } else if (
+        dy > 0 &&
+        isMobileViewport() &&
+        (startedInHeader || (bodyEl ? bodyEl.scrollTop <= 1 : true))
+      ) {
         sheetGesture = 'dismiss';
       } else {
         sheetGesture = 'scroll';
@@ -182,13 +245,13 @@
       }
     } else if (sheetGesture === 'swipe-x') {
       e.preventDefault();
+      const blocked = (dx > 0 && !nextAyah) || (dx < 0 && !prevAyah);
+      const effDx = blocked ? dx * 0.22 : dx;
       currentDragX = dx;
-      // Slide ONLY the inner ayah content 1:1 with finger while keeping sheet chrome rock-solid
-      if (slideTrackEl) {
-        slideTrackEl.style.transition = 'none';
-        slideTrackEl.style.transform = `translate3d(${(dx * 0.85).toFixed(1)}px, 0, 0)`;
-        const fade = Math.max(0.35, 1 - Math.abs(dx) / 360);
-        slideTrackEl.style.opacity = fade.toFixed(3);
+      // 1:1 finger-glued 3-slot ViewPager: neighbor ayah slides in live beside your finger!
+      if (carouselEl) {
+        carouselEl.style.transition = 'none';
+        carouselEl.style.transform = `translate3d(calc(-33.3333% + ${effDx.toFixed(1)}px), 0, 0)`;
       }
     }
   }
@@ -211,172 +274,94 @@
           scrimEl.style.transition = 'opacity 170ms ease-out';
           scrimEl.style.opacity = '0';
         }
-        setTimeout(() => reader.closeAyah(), 165);
+        setTimeout(() => reader.closeAyah(), 170);
       } else {
-        resetSheetTransform(true);
+        resetSheetDismiss(true);
       }
     } else if (sheetGesture === 'swipe-x') {
       const velocityX = Math.abs(currentDragX) / dt;
-      if (Math.abs(currentDragX) > 46 || (Math.abs(currentDragX) > 22 && velocityX > 0.35)) {
-        // RTL Quran convention: swipe RIGHT -> next ayah, swipe LEFT -> previous ayah
+      const shouldStep =
+        Math.abs(currentDragX) > 48 || (Math.abs(currentDragX) > 22 && velocityX > 0.35);
+      if (shouldStep) {
         const dir = currentDragX > 0 ? 'right' : 'left';
-        animateAyahSwipe(dir, dir === 'right' ? 1 : -1);
-      } else {
-        resetTrackTransform(true);
+        const hasNeighbor = dir === 'right' ? Boolean(nextAyah) : Boolean(prevAyah);
+        if (hasNeighbor) {
+          // Single continuous settle onto the already-visible neighbor ayah (ZERO second animation!)
+          settleAyahCarousel(dir === 'right' ? '0%' : '-66.6667%', () => {
+            onStepAyah(dir === 'right' ? 1 : -1);
+          });
+          sheetGesture = 'none';
+          return;
+        }
       }
+      settleAyahCarousel('-33.3333%');
     }
 
     sheetGesture = 'none';
   }
-
-  $effect(() => {
-    const _key = reader.activeAyah ? `${reader.activeAyah.s}:${reader.activeAyah.a}` : '';
-    if (_key && bodyEl) {
-      bodyEl.scrollTop = 0;
-    }
-  });
-
-  $effect(() => {
-    if (reader.activeAyah && (!translationMap || !tafsirMap || !v2CodesMap) && !loading) {
-      loading = true;
-      Promise.all([
-        translationMap ? Promise.resolve(translationMap) : loadRussianTranslation(),
-        tafsirMap ? Promise.resolve(tafsirMap) : loadTafsirSaadi(),
-        v2CodesMap ? Promise.resolve(v2CodesMap) : loadAyahV2Codes(),
-      ])
-        .then(([tr, tf, v2]) => {
-          translationMap = tr;
-          tafsirMap = tf;
-          v2CodesMap = v2;
-        })
-        .finally(() => {
-          loading = false;
-        });
-    }
-  });
-
-  const activeSurah = $derived(
-    reader.activeAyah ? meta.surahs[reader.activeAyah.s - 1] : null
-  );
-
-  const verseKey = $derived(
-    reader.activeAyah ? `${reader.activeAyah.s}:${reader.activeAyah.a}` : ''
-  );
-
-  const v2Entry = $derived(
-    verseKey && v2CodesMap ? (v2CodesMap[verseKey] ?? null) : null
-  );
-
-  const v4FontPage = $derived(v2Entry ? v2Entry[0] : (reader.activeAyah?.page ?? 0));
-  // Strip trailing ayah-end rosette glyph (ayah number is already in the modal header)
-  const v2Glyphs = $derived(() => {
-    if (!v2Entry) return '';
-    const tokens = v2Entry[1].trim().split(' ');
-    return tokens.length > 1 ? tokens.slice(0, -1).join(' ') : v2Entry[1];
-  });
-
-  $effect(() => {
-    const fp = v4FontPage;
-    if (!fp) return;
-    ensureTajweedFontCss(fp);
-    preloadTajweedFont(fp);
-    if (fp > 1) preloadTajweedFont(fp - 1);
-    if (fp < 604) preloadTajweedFont(fp + 1);
-  });
-
-  const useV4Font = $derived(Boolean(reader.activeAyah && v4FontPage && v2Glyphs()));
-
-  const v4FontFamily = $derived(
-    v4FontPage ? `'${getTajweedFontFamily(v4FontPage)}', var(--font-mushaf-modal)` : ''
-  );
-
-  const translationText = $derived(
-    verseKey && translationMap ? (translationMap[verseKey] ?? '') : ''
-  );
-
-  const tafsirEntry = $derived(
-    reader.activeAyah ? lookupTafsirSaadi(tafsirMap, reader.activeAyah.s, reader.activeAyah.a) : null
-  );
-
-  const isFav = $derived(verseKey ? reader.isFavorite(verseKey) : false);
-
-  async function copyAyah() {
-    if (!reader.activeAyah || !activeSurah) return;
-    const parts = [
-      reader.activeAyah.text,
-      reader.showTranslation ? translationText : '',
-      `— Коран, ${activeSurah.nameRu} (${verseKey})`,
-    ].filter(Boolean);
-    try {
-      await navigator.clipboard.writeText(parts.join('\n\n'));
-      copied = true;
-      reader.showToast('Аят скопирован');
-      setTimeout(() => {
-        copied = false;
-      }, 1400);
-    } catch {
-      reader.showToast('Не удалось скопировать');
-    }
-  }
 </script>
 
-{#if reader.activeAyah && activeSurah}
-  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+<!-- Always-mounted GPU scrim + sheet/modal (ZERO 1-frame WebView mount blink!) -->
+<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+<div
+  bind:this={scrimEl}
+  class="scrim"
+  class:open={isOpen}
+  onclick={() => reader.closeAyah()}
+  aria-hidden={!isOpen}
+>
   <div
-    bind:this={scrimEl}
-    class="scrim"
-    onclick={() => reader.closeAyah()}
-    transition:scrimFade={{ duration: 150 }}
+    bind:this={panelEl}
+    class="panel"
+    class:open={isOpen}
+    role="dialog"
+    aria-modal="true"
+    aria-label={activeSurah && displayAyah ? `${activeSurah.nameRu}, аят ${displayAyah.a}` : 'Аят'}
+    onclick={(e) => e.stopPropagation()}
+    ontouchstart={onSheetTouchStart}
+    ontouchmove={onSheetTouchMove}
+    ontouchend={onSheetTouchEnd}
+    ontouchcancel={onSheetTouchEnd}
   >
-    <div
-      bind:this={panelEl}
-      class="panel"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`${activeSurah.nameRu}, аят ${reader.activeAyah.a}`}
-      onclick={(e) => e.stopPropagation()}
-      ontouchstart={onSheetTouchStart}
-      ontouchmove={onSheetTouchMove}
-      ontouchend={onSheetTouchEnd}
-      ontouchcancel={onSheetTouchEnd}
-      transition:directionalPop={isMobileViewport()
-        ? { duration: 185, origin: 'bottom center', y: 56, startScale: 1 }
-        : { duration: 175, origin: 'center center', y: 8, startScale: 0.96 }}
-    >
+    {#if displayAyah && activeSurah && curView}
       <div class="sheet-handle" aria-hidden="true"><span></span></div>
+
       <!-- Fixed top header -->
       <header class="panel-head">
         <div class="eyebrow">
-          {activeSurah.nameRu.toUpperCase()} · АЯТ {reader.activeAyah.a}
+          {activeSurah.nameRu.toUpperCase()} · АЯТ {displayAyah.a}
         </div>
         <div class="actions">
           <button
             type="button"
             class="icon-btn"
             class:fav-active={isFav}
+            tabindex={isOpen ? 0 : -1}
             onclick={() => reader.toggleFavorite(verseKey)}
             use:tooltip={{
               text: isFav ? 'Убрать из избранного' : 'В избранное',
               side: 'top',
             }}
-            aria-label={isFav ? 'Убрать из избранного' : 'В избранное'}
+            aria-label={isFav ? 'Убрать из избранного' : 'Добавить в избранное'}
           >
-            <Icon name={isFav ? 'star-filled' : 'star'} size={17} />
+            <Icon name={isFav ? 'star-filled' : 'star'} size={16} />
           </button>
 
           <button
             type="button"
             class="icon-btn"
+            tabindex={isOpen ? 0 : -1}
             onclick={copyAyah}
-            use:tooltip={{ text: copied ? 'Скопировано' : 'Копировать аят', side: 'top' }}
+            use:tooltip={{ text: copied ? 'Скопировано' : 'Копировать', side: 'top' }}
             aria-label="Копировать аят"
           >
-            <Icon name={copied ? 'check' : 'copy'} size={17} />
+            <Icon name={copied ? 'check' : 'copy'} size={16} />
           </button>
 
           <button
             type="button"
             class="icon-btn"
+            tabindex={isOpen ? 0 : -1}
             onclick={() => reader.closeAyah()}
             use:tooltip={{ text: 'Закрыть', shortcut: 'Esc', side: 'top' }}
             aria-label="Закрыть"
@@ -386,53 +371,59 @@
         </div>
       </header>
 
-      <!-- Scrollable middle content ONLY -->
+      <!-- Scrollable middle content with true 3-slot horizontal ViewPager track -->
       <div bind:this={bodyEl} class="panel-body" style={`--mfs: ${reader.modalFontScale};`}>
-        <div bind:this={slideTrackEl} class="ayah-slide-track">
-        {#if useV4Font}
-          <div
-            class="arabic-text qcf-v4"
-            dir="rtl"
-            lang="ar"
-            style={`font-family: ${v4FontFamily}; font-palette: ${reader.resolvedTheme === 'dark' ? getTajweedDarkPaletteName(v4FontPage) : 'normal'};`}
-          >
-            {v2Glyphs()}
-          </div>
-        {:else}
-          <div class="arabic-text" dir="rtl" lang="ar">
-            {reader.activeAyah.text}
-          </div>
-        {/if}
+        <div bind:this={carouselEl} class="ayah-carousel">
+          {#each [nextView, curView, prevView] as slotView, slotIdx (slotIdx)}
+            <div class="ayah-slot">
+              {#if slotView}
+                {#if slotView.useV4}
+                  <div
+                    class="arabic-text qcf-v4"
+                    dir="rtl"
+                    lang="ar"
+                    style={`font-family: ${slotView.fontFamily}; font-palette: ${reader.resolvedTheme === 'dark' ? getTajweedDarkPaletteName(slotView.fontPage) : 'normal'};`}
+                  >
+                    {slotView.glyphs}
+                  </div>
+                {:else}
+                  <div class="arabic-text" dir="rtl" lang="ar">
+                    {slotView.ayah.text}
+                  </div>
+                {/if}
 
-        {#if reader.showTranslation}
-          <div class="divider"></div>
-          <div class="section">
-            <div class="section-label">СМЫСЛОВОЙ ПЕРЕВОД · КУЛИЕВ</div>
-            {#if loading && !translationText}
-              <p class="body-text muted">Загрузка перевода…</p>
-            {:else if translationText}
-              <p class="body-text">{translationText}</p>
-            {:else}
-              <p class="body-text muted">Перевод недоступен</p>
-            {/if}
-          </div>
-        {/if}
+                {#if reader.showTranslation}
+                  <div class="divider"></div>
+                  <div class="section">
+                    <div class="section-label">СМЫСЛОВОЙ ПЕРЕВОД · КУЛИЕВ</div>
+                    {#if loading && !slotView.translation}
+                      <p class="body-text muted">Загрузка перевода…</p>
+                    {:else if slotView.translation}
+                      <p class="body-text">{slotView.translation}</p>
+                    {:else}
+                      <p class="body-text muted">Перевод недоступен</p>
+                    {/if}
+                  </div>
+                {/if}
 
-        {#if reader.showTafsir}
-          <div class="divider"></div>
-          <div class="section">
-            <div class="section-label">
-              ТАФСИР · АС-СААДИ{#if tafsirEntry?.groupedTo}{' '}· аяты {reader.activeAyah.a}–{tafsirEntry.groupedTo}{/if}
+                {#if reader.showTafsir}
+                  <div class="divider"></div>
+                  <div class="section">
+                    <div class="section-label">
+                      ТАФСИР · АС-СААДИ{#if slotView.tafsir?.groupedTo}{' '}· аяты {slotView.ayah.a}–{slotView.tafsir.groupedTo}{/if}
+                    </div>
+                    {#if loading && !slotView.tafsir}
+                      <p class="body-text muted">Загрузка тафсира…</p>
+                    {:else if slotView.tafsir}
+                      <div class="tafsir-text">{slotView.tafsir.text}</div>
+                    {:else}
+                      <p class="body-text muted">Тафсир для этого аята не найден</p>
+                    {/if}
+                  </div>
+                {/if}
+              {/if}
             </div>
-            {#if loading && !tafsirEntry}
-              <p class="body-text muted">Загрузка тафсира…</p>
-            {:else if tafsirEntry}
-              <div class="tafsir-text">{tafsirEntry.text}</div>
-            {:else}
-              <p class="body-text muted">Тафсир для этого аята не найден</p>
-            {/if}
-          </div>
-        {/if}
+          {/each}
         </div>
       </div>
 
@@ -441,6 +432,7 @@
         <button
           type="button"
           class="arrow-btn"
+          tabindex={isOpen ? 0 : -1}
           onclick={() => onStepAyah(1)}
           use:tooltip={{ text: 'Следующий аят', shortcut: '←', side: 'top' }}
           aria-label="Следующий аят"
@@ -448,11 +440,12 @@
           <Icon name="chevron-left" size={18} />
         </button>
 
-        <span class="meta-page">Стр. {reader.activeAyah.page}</span>
+        <span class="meta-page">Стр. {displayAyah.page}</span>
 
         <button
           type="button"
           class="arrow-btn"
+          tabindex={isOpen ? 0 : -1}
           onclick={() => onStepAyah(-1)}
           use:tooltip={{ text: 'Предыдущий аят', shortcut: '→', side: 'top' }}
           aria-label="Предыдущий аят"
@@ -460,9 +453,9 @@
           <Icon name="chevron-right" size={18} />
         </button>
       </footer>
-    </div>
+    {/if}
   </div>
-{/if}
+</div>
 
 <style>
   .scrim {
@@ -474,8 +467,16 @@
     align-items: center;
     justify-content: center;
     padding: 24px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 210ms cubic-bezier(0.22, 1, 0.36, 1);
     will-change: opacity;
     backface-visibility: hidden;
+  }
+
+  .scrim.open {
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .panel {
@@ -488,8 +489,18 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    transform: translate3d(0, 10px, 0) scale(0.96);
+    opacity: 0;
+    transition:
+      transform 195ms var(--ease-out),
+      opacity 170ms cubic-bezier(0.22, 1, 0.36, 1);
     will-change: transform, opacity;
     backface-visibility: hidden;
+  }
+
+  .panel.open {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
   }
 
   .panel-head {
@@ -543,12 +554,21 @@
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 20px 26px 22px;
   }
 
-  .ayah-slide-track {
-    will-change: transform, opacity;
+  .ayah-carousel {
+    display: flex;
+    width: 300%;
+    transform: translate3d(-33.3333%, 0, 0);
+    will-change: transform;
     backface-visibility: hidden;
+  }
+
+  .ayah-slot {
+    flex: 0 0 33.3333%;
+    width: 33.3333%;
+    min-width: 0;
+    padding: 20px 26px 22px;
   }
 
   /* Official KFGQPC QPC V4 COLRv1 Tajweed — zero inline spans, zero Arabic shaping bugs! */
@@ -622,7 +642,7 @@
     display: none;
   }
 
-  /* Native-style mobile bottom sheet (<= 720px) */
+  /* Native-style mobile bottom sheet (<= 720px): pure slide-up from bottom, zero flicker! */
   @media (max-width: 720px) {
     .scrim {
       align-items: flex-end;
@@ -636,6 +656,14 @@
       border-left: none;
       border-right: none;
       border-bottom: none;
+      transform: translate3d(0, 100%, 0);
+      opacity: 1;
+      transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .panel.open {
+      transform: translate3d(0, 0, 0);
+      opacity: 1;
     }
 
     .sheet-handle {
@@ -656,7 +684,7 @@
       padding: 8px 16px 10px;
     }
 
-    .panel-body {
+    .ayah-slot {
       padding: 16px 18px 20px;
     }
 
