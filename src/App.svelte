@@ -727,7 +727,15 @@
 
 <div class="shell" class:immersive={reader.immersive}>
   {#if !reader.immersive}
-    <header class="topbar">
+    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+    <header
+      class="topbar"
+      onclick={(e) => {
+        if (reader.settingsOpen && !(e.target as HTMLElement | null)?.closest('button')) {
+          reader.settingsOpen = false;
+        }
+      }}
+    >
       <div class="topbar-left">
         <button
           type="button"
@@ -795,7 +803,10 @@
     <div
       class="sidebar-scrim"
       class:open={reader.sidebarOpen}
-      onclick={() => (reader.sidebarOpen = false)}
+      onclick={(e) => {
+        e.stopPropagation();
+        reader.sidebarOpen = false;
+      }}
     ></div>
 
     <aside class="left-dock" class:expanded={reader.sidebarOpen} aria-label="Навигация">

@@ -9,6 +9,18 @@ import type { ActiveAyah, PersistedReaderState, SidebarTab, ThemeMode } from './
 
 const LS_KEY = 'mushaf-reader-state-v4';
 
+interface AndroidThemeBridge {
+  getMaterialYouJson?: () => string;
+  setSystemBars?: (bgHex: string, isDark: boolean) => void;
+}
+
+declare global {
+  interface Window {
+    AndroidTheme?: AndroidThemeBridge;
+    __onAndroidThemeUpdate?: (raw: string) => void;
+  }
+}
+
 function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
@@ -80,8 +92,20 @@ class ReaderStore {
       }
     }
 
-    // Load initial DMS theme if running under Linux/DMS
-    if (isTauri()) {
+    // Load dynamic colors: Android Material You on Android, or DMS on Linux
+    if (typeof window !== 'undefined' && window.AndroidTheme?.getMaterialYouJson) {
+      try {
+        const androidRaw = window.AndroidTheme.getMaterialYouJson();
+        if (androidRaw) {
+          this.dmsTheme = parseDmsTheme(androidRaw);
+        }
+        window.__onAndroidThemeUpdate = (nextRaw: string) => {
+          this.updateDmsFromRaw(nextRaw);
+        };
+      } catch {
+        // ignore
+      }
+    } else if (isTauri()) {
       try {
         const dmsRaw = await invoke<string | null>('read_dms_colors');
         if (dmsRaw) {
@@ -147,6 +171,18 @@ class ReaderStore {
       applyDmsCssVars(this.dmsTheme, mode);
     } else {
       clearDmsCssVars();
+    }
+    if (typeof window !== 'undefined' && window.AndroidTheme?.setSystemBars) {
+      const surfaceHex = getComputedStyle(document.documentElement)
+        .getPropertyValue('--surface')
+        .trim();
+      if (surfaceHex.startsWith('#')) {
+        try {
+          window.AndroidTheme.setSystemBars(surfaceHex, mode === 'dark');
+        } catch {
+          // ignore
+        }
+      }
     }
   }
 
@@ -272,6 +308,7 @@ class ReaderStore {
   }
 
   openAyah(ayah: ActiveAyah): void {
+    if (this.settingsOpen || this.paletteOpen || this.sidebarOpen) return;
     this.selectedAyahKey = `${ayah.s}:${ayah.a}`;
     this.activeAyah = ayah;
   }

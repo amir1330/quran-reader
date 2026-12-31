@@ -23,22 +23,19 @@
   const fontPct = $derived(
     Math.max(0, Math.min(100, ((reader.modalFontScale - fontMin) / (fontMax - fontMin)) * 100))
   );
-
-  function onWindowPointerDown(e: PointerEvent) {
-    if (!reader.settingsOpen) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('[data-settings-root]')) return;
-    reader.settingsOpen = false;
-  }
 </script>
 
-<svelte:window onpointerdown={onWindowPointerDown} onresize={() => (windowWidth = window.innerWidth)} />
+<svelte:window onresize={() => (windowWidth = window.innerWidth)} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
 <div
   class="settings-scrim"
   class:open={reader.settingsOpen}
-  onclick={() => (reader.settingsOpen = false)}
+  onclick={(e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    reader.settingsOpen = false;
+  }}
   aria-hidden={!reader.settingsOpen}
 ></div>
 
