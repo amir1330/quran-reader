@@ -689,16 +689,29 @@
     line-height: 1;
   }
 
-  /* Full-bleed edge-to-edge Mushaf page on phones (no nested card border eating screen width) */
+  /* Full-bleed edge-to-edge Mushaf page on phones (maximal Arabic calligraphy width) */
   @media (max-width: 720px) {
     .mushaf-page {
-      padding: 2.5% 2.5% 2%;
+      padding: 1.2% 1% 1%;
     }
 
     .mushaf-page.side-single {
       border: none;
       border-radius: 0;
       box-shadow: none;
+    }
+
+    .running-head {
+      padding: 0 18px 4px;
+      min-height: 28px;
+    }
+
+    .svg-host {
+      padding: 0.4% 0;
+    }
+
+    .page-folio {
+      padding-top: 4px;
     }
   }
 </style>

@@ -710,11 +710,13 @@
       </div>
     </header>
 
-    <!-- Mobile drawer scrim so tapping outside closes the sidebar -->
-    {#if reader.sidebarOpen}
-      <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-      <div class="sidebar-scrim" onclick={() => (reader.sidebarOpen = false)}></div>
-    {/if}
+    <!-- Always-mounted GPU mobile drawer scrim (toggles opacity only -> ZERO 1-frame compositor flash!) -->
+    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+    <div
+      class="sidebar-scrim"
+      class:open={reader.sidebarOpen}
+      onclick={() => (reader.sidebarOpen = false)}
+    ></div>
 
     <!-- Unified GPU-accelerated liquid sidebar drawer (sidebar + concave rounded edge move as 1 atomic layer) -->
     <aside class="left-dock" class:expanded={reader.sidebarOpen} aria-label="Навигация">
@@ -1235,14 +1237,16 @@
     }
 
     .single-wrap {
-      width: calc(min(100cqi, calc(100cqb * 0.72)) * 2);
-      height: calc(min(100cqb, calc(100cqi / 0.72)) * 2);
+      /* Match 0.58 tall aspect on portrait phones so 0.627 SVG is 100% width-constrained edge-to-edge! */
+      width: calc(min(100cqi, calc(100cqb * 0.58)) * 2);
+      height: calc(min(100cqb, calc(100cqi / 0.58)) * 2);
     }
 
     .left-dock {
       top: 52px;
       width: min(84vw, 320px);
       transform: translate3d(-100%, 0, 0);
+      backface-visibility: hidden;
       box-shadow: 12px 0 32px rgba(0, 0, 0, 0.28);
     }
 
@@ -1259,6 +1263,16 @@
       bottom: 0;
       z-index: 45;
       background: var(--scrim);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms var(--ease-out);
+      will-change: opacity;
+      backface-visibility: hidden;
+    }
+
+    .sidebar-scrim.open {
+      opacity: 1;
+      pointer-events: auto;
     }
 
     .toast {

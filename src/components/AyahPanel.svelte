@@ -30,6 +30,129 @@
   let fontReadyForPage = $state<number>(0);
   let copied = $state(false);
   let bodyEl = $state<HTMLDivElement | null>(null);
+  let panelEl = $state<HTMLDivElement | null>(null);
+  let scrimEl = $state<HTMLDivElement | null>(null);
+
+  // ---- Mobile Bottom Sheet Gestures (drag down to dismiss + 1-finger horizontal RTL swipe to step ayahs) ----
+  let sheetGesture: 'none' | 'pending' | 'dismiss' | 'swipe-x' | 'scroll' = 'none';
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchStartAt = 0;
+  let currentDragY = 0;
+  let currentDragX = 0;
+  let startedInHeader = false;
+
+  const isMobileViewport = () => typeof window !== 'undefined' && window.innerWidth <= 720;
+
+  function resetSheetTransform(animate: boolean) {
+    if (!panelEl) return;
+    panelEl.style.transition = animate ? 'transform 165ms var(--ease-out)' : 'none';
+    panelEl.style.transform = 'translate3d(0, 0, 0)';
+    if (scrimEl) {
+      scrimEl.style.transition = animate ? 'opacity 165ms var(--ease-out)' : 'none';
+      scrimEl.style.opacity = '';
+    }
+    if (animate) {
+      setTimeout(() => {
+        if (panelEl) panelEl.style.transition = '';
+        if (scrimEl) scrimEl.style.transition = '';
+      }, 175);
+    }
+  }
+
+  function onSheetTouchStart(e: TouchEvent) {
+    if (e.touches.length !== 1) {
+      sheetGesture = 'none';
+      return;
+    }
+    const t = e.touches[0];
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button')) {
+      sheetGesture = 'none';
+      return;
+    }
+    touchStartX = t.clientX;
+    touchStartY = t.clientY;
+    touchStartAt = Date.now();
+    currentDragY = 0;
+    currentDragX = 0;
+    startedInHeader = Boolean(target?.closest('.sheet-handle, .panel-head'));
+    sheetGesture = 'pending';
+  }
+
+  function onSheetTouchMove(e: TouchEvent) {
+    if (sheetGesture === 'none' || sheetGesture === 'scroll' || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - touchStartX;
+    const dy = t.clientY - touchStartY;
+
+    if (sheetGesture === 'pending') {
+      if (Math.hypot(dx, dy) < 9) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+        sheetGesture = 'swipe-x';
+      } else if (dy > 0 && isMobileViewport() && (startedInHeader || (bodyEl ? bodyEl.scrollTop <= 1 : true))) {
+        sheetGesture = 'dismiss';
+      } else {
+        sheetGesture = 'scroll';
+        return;
+      }
+    }
+
+    if (sheetGesture === 'dismiss') {
+      e.preventDefault();
+      currentDragY = Math.max(0, dy);
+      if (panelEl) {
+        panelEl.style.transition = 'none';
+        panelEl.style.transform = `translate3d(0, ${currentDragY.toFixed(1)}px, 0)`;
+      }
+      if (scrimEl) {
+        scrimEl.style.transition = 'none';
+        const fade = Math.max(0.15, 1 - currentDragY / 360);
+        scrimEl.style.opacity = fade.toFixed(3);
+      }
+    } else if (sheetGesture === 'swipe-x') {
+      e.preventDefault();
+      currentDragX = dx;
+      if (panelEl) {
+        panelEl.style.transition = 'none';
+        panelEl.style.transform = `translate3d(${(dx * 0.22).toFixed(1)}px, 0, 0)`;
+      }
+    }
+  }
+
+  function onSheetTouchEnd() {
+    if (sheetGesture === 'none' || sheetGesture === 'scroll' || sheetGesture === 'pending') {
+      sheetGesture = 'none';
+      return;
+    }
+    const dt = Math.max(1, Date.now() - touchStartAt);
+
+    if (sheetGesture === 'dismiss') {
+      const velocityY = currentDragY / dt;
+      if (currentDragY > 78 || (currentDragY > 28 && velocityY > 0.42)) {
+        if (panelEl) {
+          panelEl.style.transition = 'transform 155ms var(--ease-out)';
+          panelEl.style.transform = 'translate3d(0, 100%, 0)';
+        }
+        if (scrimEl) {
+          scrimEl.style.transition = 'opacity 150ms var(--ease-out)';
+          scrimEl.style.opacity = '0';
+        }
+        setTimeout(() => reader.closeAyah(), 140);
+      } else {
+        resetSheetTransform(true);
+      }
+    } else if (sheetGesture === 'swipe-x') {
+      const velocityX = Math.abs(currentDragX) / dt;
+      if (Math.abs(currentDragX) > 46 || (Math.abs(currentDragX) > 22 && velocityX > 0.35)) {
+        // RTL Quran convention: swipe RIGHT -> next ayah, swipe LEFT -> previous ayah
+        onStepAyah(currentDragX > 0 ? 1 : -1);
+      }
+      resetSheetTransform(true);
+    }
+
+    sheetGesture = 'none';
+  }
 
   $effect(() => {
     const _key = reader.activeAyah ? `${reader.activeAyah.s}:${reader.activeAyah.a}` : '';
@@ -130,17 +253,25 @@
 {#if reader.activeAyah && activeSurah}
   <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
   <div
+    bind:this={scrimEl}
     class="scrim"
     onclick={() => reader.closeAyah()}
-    transition:scrimFade={{ duration: 145 }}
+    transition:scrimFade={{ duration: 150 }}
   >
     <div
+      bind:this={panelEl}
       class="panel"
       role="dialog"
       aria-modal="true"
       aria-label={`${activeSurah.nameRu}, аят ${reader.activeAyah.a}`}
       onclick={(e) => e.stopPropagation()}
-      transition:directionalPop={{ duration: 180, origin: 'center center', y: 8, startScale: 0.96 }}
+      ontouchstart={onSheetTouchStart}
+      ontouchmove={onSheetTouchMove}
+      ontouchend={onSheetTouchEnd}
+      ontouchcancel={onSheetTouchEnd}
+      transition:directionalPop={isMobileViewport()
+        ? { duration: 185, origin: 'bottom center', y: 56, startScale: 1 }
+        : { duration: 175, origin: 'center center', y: 8, startScale: 0.96 }}
     >
       <div class="sheet-handle" aria-hidden="true"><span></span></div>
       <!-- Fixed top header -->
@@ -271,6 +402,8 @@
     align-items: center;
     justify-content: center;
     padding: 24px;
+    will-change: opacity;
+    backface-visibility: hidden;
   }
 
   .panel {
@@ -283,6 +416,8 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    will-change: transform, opacity;
+    backface-visibility: hidden;
   }
 
   .panel-head {

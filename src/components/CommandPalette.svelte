@@ -176,7 +176,7 @@
       aria-modal="true"
       aria-label="Быстрый переход и поиск"
       onclick={(e) => e.stopPropagation()}
-      transition:directionalPop={{ duration: 175, origin: 'top center', y: -10, startScale: 0.96 }}
+      transition:directionalPop={{ duration: 170, origin: 'top right', x: 10, y: -10, startScale: 0.94 }}
     >
       <div class="input-row">
         <span class="search-icon"><Icon name="search" size={16} /></span>

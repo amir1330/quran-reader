@@ -31,9 +31,8 @@
     role="dialog"
     aria-label="Настройки"
     data-settings-root
-    transition:directionalPop={{ duration: 165, origin: 'top right', x: 5, y: -7, startScale: 0.94 }}
+    transition:directionalPop={{ duration: 165, origin: 'top right', x: 6, y: -8, startScale: 0.92 }}
   >
-    <div class="sheet-handle" aria-hidden="true"><span></span></div>
     <div class="group">
       <div class="label">Тема</div>
       <div class="segmented three">
@@ -348,61 +347,51 @@
     font-weight: 500;
   }
 
-  .settings-scrim,
-  .sheet-handle {
+  .settings-scrim {
     display: none;
   }
 
-  /* Native-style mobile bottom sheet (<= 720px) */
+  /* Mobile settings popover drops down directly from the top-right gear button (origin: top right!) */
   @media (max-width: 720px) {
     .settings-scrim {
       display: block;
       position: fixed;
-      inset: 0;
-      z-index: 70;
-      background: var(--scrim);
-    }
-
-    .settings-popover {
-      top: auto;
+      top: 52px;
       left: 0;
       right: 0;
       bottom: 0;
-      width: 100%;
-      border-radius: 20px 20px 0 0;
-      border-left: none;
-      border-right: none;
-      border-bottom: none;
-      padding: 10px 18px 24px;
-      gap: 13px;
+      z-index: 70;
+      background: var(--scrim);
+      backface-visibility: hidden;
     }
 
-    .sheet-handle {
-      display: flex;
-      justify-content: center;
-      padding: 2px 0 4px;
-    }
-
-    .sheet-handle span {
-      width: 36px;
-      height: 4px;
-      border-radius: 999px;
-      background: var(--edge);
+    .settings-popover {
+      top: 56px;
+      right: 8px;
+      left: auto;
+      bottom: auto;
+      width: min(312px, calc(100vw - 16px));
+      max-height: calc(100dvh - 72px);
+      overflow-y: auto;
+      border-radius: 14px;
+      padding: 14px;
+      gap: 11px;
+      backface-visibility: hidden;
     }
 
     .seg-btn {
-      height: 40px;
-      font-size: 13.5px;
-    }
-
-    .zoom-chip {
       height: 38px;
       font-size: 13px;
     }
 
+    .zoom-chip {
+      height: 36px;
+      font-size: 12.5px;
+    }
+
     .action-row {
-      height: 44px;
-      font-size: 14px;
+      height: 40px;
+      font-size: 13.5px;
     }
 
     .action-row kbd,
@@ -411,8 +400,8 @@
     }
 
     .source-row {
-      padding: 11px 10px;
-      font-size: 14px;
+      padding: 10px;
+      font-size: 13.5px;
     }
   }
 </style>
