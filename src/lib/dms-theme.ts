@@ -83,8 +83,8 @@ export function applyDmsCssVars(dms: DmsThemeFile, resolvedMode: 'light' | 'dark
   };
 
   set('--canvas', c.surface_container_low ?? c.background);
-  set('--surface', c.surface_container ?? c.surface);
-  set('--surface-elevated', c.surface_container_high ?? c.surface_container);
+  set('--surface', resolvedMode === 'dark' ? (c.surface_container_high ?? c.surface_container ?? c.surface) : (c.surface_container ?? c.surface));
+  set('--surface-elevated', c.surface_container_highest ?? c.surface_container_high ?? c.surface_container);
   set('--edge', c.outline_variant);
   if (c.outline_variant) {
     s.setProperty('--edge-subtle', `color-mix(in srgb, ${c.outline_variant} 68%, transparent)`);
@@ -101,8 +101,8 @@ export function applyDmsCssVars(dms: DmsThemeFile, resolvedMode: 'light' | 'dark
   set('--accent-fg', c.on_primary);
   set('--hover', c.surface_container_highest ?? c.surface_container_high);
 
-  // Mushaf paper & frame adapt smoothly to the DMS theme
-  set('--mushaf-paper', resolvedMode === 'dark' ? (c.surface_container ?? c.surface) : (c.surface ?? c.background));
+  // Mushaf paper matches the reading canvas cleanly while topbar/chrome (--surface) stays distinct
+  set('--mushaf-paper', c.background ?? c.surface_container_low ?? c.surface);
   set('--mushaf-ink', c.on_surface);
   set('--mushaf-green', c.secondary_container ?? c.primary);
   set('--mushaf-gold', c.primary ?? c.secondary);

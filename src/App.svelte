@@ -1389,20 +1389,20 @@
     .single-wrap {
       width: 100cqi;
       height: 100cqb;
-      background: var(--canvas);
+      background: var(--mushaf-paper);
     }
 
     .carousel-slot {
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 0 3px;
+      padding: 0;
     }
 
     .carousel-slot > :global(*) {
       width: min(100%, calc(100cqb * 0.58));
       height: min(100%, calc(100cqi / 0.58));
-      box-shadow: 0 2px 14px rgba(0, 0, 0, 0.08);
+      box-shadow: none;
     }
 
     .left-dock {
