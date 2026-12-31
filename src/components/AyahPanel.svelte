@@ -8,9 +8,10 @@
   import { directionalPop, scrimFade } from '../lib/motion';
   import { reader } from '../lib/state.svelte';
   import {
-    ensureTajweedFont,
+    ensureTajweedFontCss,
     getTajweedDarkPaletteName,
     getTajweedFontFamily,
+    preloadTajweedFont,
   } from '../lib/tajweed-font';
   import { tooltip } from '../lib/tooltip';
   import type { MetaData } from '../lib/types';
@@ -27,7 +28,6 @@
   let tafsirMap = $state<Record<string, string> | null>(null);
   let v2CodesMap = $state<Record<string, [number, string]> | null>(null);
   let loading = $state(false);
-  let fontReadyForPage = $state<number>(0);
   let copied = $state(false);
   let bodyEl = $state<HTMLDivElement | null>(null);
   let panelEl = $state<HTMLDivElement | null>(null);
@@ -203,18 +203,13 @@
   $effect(() => {
     const fp = v4FontPage;
     if (!fp) return;
-    ensureTajweedFont(fp).then(() => {
-      if (v4FontPage === fp) {
-        fontReadyForPage = fp;
-      }
-    });
-    if (fp > 1) void ensureTajweedFont(fp - 1);
-    if (fp < 604) void ensureTajweedFont(fp + 1);
+    ensureTajweedFontCss(fp);
+    preloadTajweedFont(fp);
+    if (fp > 1) preloadTajweedFont(fp - 1);
+    if (fp < 604) preloadTajweedFont(fp + 1);
   });
 
-  const useV4Font = $derived(
-    Boolean(reader.activeAyah && v2Glyphs() && fontReadyForPage === v4FontPage)
-  );
+  const useV4Font = $derived(Boolean(reader.activeAyah && v4FontPage && v2Glyphs()));
 
   const v4FontFamily = $derived(
     v4FontPage ? `'${getTajweedFontFamily(v4FontPage)}', var(--font-mushaf-modal)` : ''
