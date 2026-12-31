@@ -248,7 +248,12 @@ class ReaderStore {
   }
 
   toggleSidebar(): void {
-    this.sidebarOpen = !this.sidebarOpen;
+    const next = !this.sidebarOpen;
+    if (next) {
+      this.settingsOpen = false;
+      this.paletteOpen = false;
+    }
+    this.sidebarOpen = next;
   }
 
   isFavorite(verseKey: string): boolean {

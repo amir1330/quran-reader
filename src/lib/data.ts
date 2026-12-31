@@ -87,23 +87,17 @@ export async function loadAyahV2Codes(): Promise<Record<string, [number, string]
 
 /**
  * Looks up Tafsir As-Saadi for (surah, ayah).
- * In Quran.com API v4, As-Saadi stores grouped commentary under the LAST ayah of the group
- * (e.g. 77:20-22 is stored under 77:22). If the exact key is absent, walk forward to find
- * the group's commentary.
+ * Grouped commentaries are stored under the LAST ayah of the group (e.g. 77:20–22 under 77:22),
+ * so only that ayah returns the tafsir; earlier ayahs in the group return null.
  */
 export function lookupTafsirSaadi(
   map: Record<string, string> | null,
   s: number,
   a: number
-): { text: string; groupedTo?: number } | null {
+): { text: string } | null {
   if (!map) return null;
   const direct = map[`${s}:${a}`];
-  if (direct) return { text: direct };
-  for (let fwd = 1; fwd <= 10; fwd++) {
-    const next = map[`${s}:${a + fwd}`];
-    if (next) return { text: next, groupedTo: a + fwd };
-  }
-  return null;
+  return direct ? { text: direct } : null;
 }
 
 export function getPageVerses(pages: PageVerse[][], pageNumber: number): PageVerse[] {

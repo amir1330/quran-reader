@@ -20,13 +20,14 @@
   let zoomLayerEl = $state<HTMLDivElement | null>(null);
   let carouselEl = $state<HTMLDivElement | null>(null);
 
-  // Pure GPU transform pan/zoom state (zero layout reflow, zero glitch!)
   let panX = $state(0);
   let panY = $state(0);
   let isGesturing = $state(false);
   let smoothTransform = $state(false);
 
   const isSpread = $derived(windowWidth >= 1120);
+  const isMobile = $derived(windowWidth <= 720);
+  const supersample = $derived(isMobile ? 1 : 2);
 
   function clampPan(x: number, y: number, z: number): [number, number] {
     if (z <= 1.01 || !viewportEl) return [0, 0];
@@ -38,17 +39,9 @@
     ];
   }
 
-  const SUPERSAMPLE = 2;
-
-  /**
-   * 2x supersampled pure-GPU zoom & pan:
-   * - The Mushaf page is always laid out at 2x resolution and scaled by (zoom / 2).
-   * - NEVER touches width/height/layout on pinch or pan -> ZERO twitch, ZERO flash, 120fps ALWAYS,
-   *   and razor-sharp vector quality all the way to 200%+ zoom!
-   */
   function applyTransformDom(z: number, x: number, y: number) {
     if (!zoomLayerEl) return;
-    const s = z / SUPERSAMPLE;
+    const s = z / supersample;
     zoomLayerEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${s.toFixed(5)})`;
   }
 
@@ -63,7 +56,7 @@
     }
   });
 
-  // Reset pan ONLY when reader.page actually changes (never when panX/panY updates!)
+  // Reset pan when the page changes
   let lastTrackedPage = 0;
   $effect(() => {
     const p = reader.page;
@@ -195,9 +188,9 @@
         const blocked = (dx > 0 && !canNext) || (dx < 0 && !canPrev);
         const effDx = blocked ? dx * 0.22 : dx;
         if (carouselEl && !isSpread) {
-          // 1:1 finger-glued 3-slot ViewPager (inside 2x supersampled layer -> multiply by SUPERSAMPLE)
+          // 1:1 finger-glued 3-slot ViewPager (scales by supersample: 1x on mobile, 2x on desktop)
           carouselEl.style.transition = 'none';
-          carouselEl.style.transform = `translate3d(calc(-33.3333% + ${(effDx * SUPERSAMPLE).toFixed(1)}px), 0, 0)`;
+          carouselEl.style.transform = `translate3d(calc(-33.3333% + ${(effDx * supersample).toFixed(1)}px), 0, 0)`;
         } else {
           applyTransformDom(1, effDx * 0.6, 0);
         }
@@ -207,22 +200,32 @@
 
   let pageSwipeSettling = false;
 
-  function settlePageCarousel(targetPercent: string, onDone?: () => void) {
+  function settlePageCarousel(targetPercent: string, durationMs: number, onDone?: () => void) {
     if (!carouselEl) {
       onDone?.();
       return;
     }
+    const el = carouselEl;
     pageSwipeSettling = true;
-    carouselEl.style.transition = 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1)';
-    carouselEl.style.transform = `translate3d(${targetPercent}, 0, 0)`;
-    setTimeout(() => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      el.removeEventListener('transitionend', onEnd);
       if (onDone) onDone();
-      if (carouselEl) {
-        carouselEl.style.transition = 'none';
-        carouselEl.style.transform = 'translate3d(-33.3333%, 0, 0)';
-      }
-      pageSwipeSettling = false;
-    }, 195);
+      requestAnimationFrame(() => {
+        el.style.transition = 'none';
+        el.style.transform = 'translate3d(-33.3333%, 0, 0)';
+        pageSwipeSettling = false;
+      });
+    };
+    const onEnd = (ev: TransitionEvent) => {
+      if (ev.target === el && ev.propertyName === 'transform') finish();
+    };
+    el.addEventListener('transitionend', onEnd);
+    el.style.transition = `transform ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+    el.style.transform = `translate3d(${targetPercent}, 0, 0)`;
+    setTimeout(finish, durationMs + 40);
   }
 
   function onViewportTouchEnd(e: TouchEvent) {
@@ -271,8 +274,9 @@
         const canTurn = dir === 'right' ? canNext : canPrev;
         if (canTurn) {
           if (carouselEl && !isSpread) {
-            // Single continuous settle onto the already-visible adjacent page (ZERO second animation!)
-            settlePageCarousel(dir === 'right' ? '0%' : '-66.6667%', () => {
+            // Velocity-aware continuous settle onto the already-visible adjacent page
+            const dur = velocity > 0.75 ? 165 : velocity > 0.35 ? 195 : 230;
+            settlePageCarousel(dir === 'right' ? '0%' : '-66.6667%', dur, () => {
               if (dir === 'right') reader.nextPage(false);
               else reader.prevPage(false);
             });
@@ -295,7 +299,7 @@
 
       // Spring smoothly back to center
       if (carouselEl && !isSpread) {
-        settlePageCarousel('-33.3333%');
+        settlePageCarousel('-33.3333%', 195);
       } else {
         smoothTransform = true;
         applyTransformDom(reader.zoom, panX, panY);
@@ -453,7 +457,7 @@
       const target = e.target as HTMLElement | null;
       if (target?.closest('.left-dock')) return;
 
-      // 2. When zoomed in: two-finger touchpad scroll pans smoothly on GPU (120fps), then crisp-commits on idle!
+      // Pan while zoomed in
       if (reader.zoom > 1.02) {
         e.preventDefault();
         if (!isGesturing) {
@@ -566,12 +570,16 @@
       const inInput =
         target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
 
-      // Layout-independent shortcuts via physical key e.code (works on RU / EN / AR / any layout!)
+      // Layout-independent shortcuts via physical key code
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK') {
         e.preventDefault();
         hideTooltip(false);
-        reader.settingsOpen = false;
-        reader.paletteOpen = !reader.paletteOpen;
+        const next = !reader.paletteOpen;
+        if (next) {
+          reader.settingsOpen = false;
+          reader.sidebarOpen = false;
+        }
+        reader.paletteOpen = next;
         return;
       }
 
@@ -654,6 +662,8 @@
         resetView();
       } else if (e.code === 'Slash') {
         e.preventDefault();
+        reader.settingsOpen = false;
+        reader.sidebarOpen = false;
         reader.paletteOpen = true;
       } else if (e.code === 'KeyB') {
         e.preventDefault();
@@ -750,6 +760,7 @@
           class="chrome-btn search-btn-mobile-only"
           onclick={() => {
             reader.settingsOpen = false;
+            reader.sidebarOpen = false;
             reader.paletteOpen = true;
           }}
           use:tooltip={{ text: 'Поиск и переход', shortcut: 'Ctrl+K', side: 'bottom' }}
@@ -763,7 +774,14 @@
           class="chrome-btn"
           class:active={reader.settingsOpen}
           data-settings-root
-          onclick={() => (reader.settingsOpen = !reader.settingsOpen)}
+          onclick={() => {
+            const next = !reader.settingsOpen;
+            if (next) {
+              reader.paletteOpen = false;
+              reader.sidebarOpen = false;
+            }
+            reader.settingsOpen = next;
+          }}
           use:tooltip={{ text: 'Настройки', side: 'bottom' }}
           aria-label="Настройки"
           aria-expanded={reader.settingsOpen}
@@ -773,7 +791,6 @@
       </div>
     </header>
 
-    <!-- Always-mounted GPU mobile drawer scrim (toggles opacity only -> ZERO 1-frame compositor flash!) -->
     <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
     <div
       class="sidebar-scrim"
@@ -781,7 +798,6 @@
       onclick={() => (reader.sidebarOpen = false)}
     ></div>
 
-    <!-- Unified GPU-accelerated liquid sidebar drawer (sidebar + concave rounded edge move as 1 atomic layer) -->
     <aside class="left-dock" class:expanded={reader.sidebarOpen} aria-label="Навигация">
       {#if meta && pages}
         <Sidebar {meta} {pages} />
@@ -789,12 +805,9 @@
       <div class="dock-edge" aria-hidden="true">
         <svg class="fillet fillet-top" width="11" height="11" viewBox="0 0 11 11">
           <path d="M 0 0 L 11 0 A 10 10 0 0 0 1 10 L 0 11 Z" fill="var(--surface)" />
-          <path d="M 11 0.5 A 10 10 0 0 0 0.5 11" fill="none" stroke="var(--edge-subtle)" stroke-width="1" />
         </svg>
-        <div class="dock-hairline"></div>
         <svg class="fillet fillet-bottom" width="11" height="11" viewBox="0 0 11 11">
           <path d="M 0 11 L 11 11 A 10 10 0 0 1 1 1 L 0 0 Z" fill="var(--surface)" />
-          <path d="M 11 10.5 A 10 10 0 0 1 0.5 0" fill="none" stroke="var(--edge-subtle)" stroke-width="1" />
         </svg>
       </div>
     </aside>
@@ -1102,7 +1115,7 @@
     right: 8px;
     bottom: 8px;
     background: var(--canvas);
-    border: 1px solid var(--edge-subtle);
+    border: none;
     border-radius: 10px;
     display: flex;
     flex-direction: column;
@@ -1218,6 +1231,10 @@
     height: 100%;
     transform-origin: center center;
     transform: translate3d(0, 0, 0) scale(0.5);
+  }
+
+  .zoom-layer.gesturing,
+  .zoom-layer.smooth {
     will-change: transform;
   }
 
@@ -1225,7 +1242,7 @@
     transition: transform 180ms var(--ease-out);
   }
 
-  /* 2x supersampled Medina Mushaf proportions (0.70 / 1.40) -> razor-sharp vector up to 200%+ with ZERO layout reflow! */
+  /* Medina Mushaf page proportions (0.70 / 1.40) */
   .spread {
     display: flex;
     align-items: stretch;
@@ -1263,6 +1280,7 @@
     width: 33.3333%;
     height: 100%;
     min-width: 0;
+    contain: layout paint;
   }
 
   .status-box {
@@ -1302,7 +1320,7 @@
     display: none;
   }
 
-  /* ================= DEDICATED MOBILE / PHONE UX (<= 720px) ================= */
+  /* Mobile layout (<= 720px) */
   @media (max-width: 720px) {
     .topbar {
       height: 52px;
@@ -1353,10 +1371,27 @@
       display: none;
     }
 
+    .zoom-layer {
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+
     .single-wrap {
-      /* Match 0.58 tall aspect on portrait phones so 0.627 SVG is 100% width-constrained edge-to-edge! */
-      width: calc(min(100cqi, calc(100cqb * 0.58)) * 2);
-      height: calc(min(100cqb, calc(100cqi / 0.58)) * 2);
+      width: 100cqi;
+      height: 100cqb;
+      background: var(--canvas);
+    }
+
+    .carousel-slot {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 3px;
+    }
+
+    .carousel-slot > :global(*) {
+      width: min(100%, calc(100cqb * 0.58));
+      height: min(100%, calc(100cqi / 0.58));
+      box-shadow: 0 2px 14px rgba(0, 0, 0, 0.08);
     }
 
     .left-dock {
@@ -1364,10 +1399,8 @@
       width: min(84vw, 320px);
       transform: translate3d(-100%, 0, 0);
       backface-visibility: hidden;
-      border-right: 1px solid var(--edge-subtle);
     }
 
-    /* Keep fluid 10px concave liquid fillet connecting sidebar to topbar on mobile TOO! */
     .dock-edge {
       bottom: 0;
     }

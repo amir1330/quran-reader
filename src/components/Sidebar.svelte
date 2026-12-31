@@ -1,7 +1,6 @@
 <script lang="ts">
   import { findVerseText } from '../lib/data';
   import { reader } from '../lib/state.svelte';
-  import { tooltip } from '../lib/tooltip';
   import type { MetaData, PageVerse, SidebarTab } from '../lib/types';
   import Icon from './Icon.svelte';
 
@@ -12,8 +11,6 @@
 
   let { meta, pages }: Props = $props();
   let filter = $state('');
-  let pageInput = $state('');
-  let editingPage = $state(false);
   let listEl = $state<HTMLDivElement | null>(null);
 
   $effect(() => {
@@ -90,16 +87,6 @@
     if (window.innerWidth < 1100) {
       reader.sidebarOpen = false;
     }
-  }
-
-  function submitPageJump(e: SubmitEvent) {
-    e.preventDefault();
-    const num = Number(pageInput.trim());
-    if (!Number.isNaN(num) && num >= 1 && num <= 604) {
-      jumpToPage(num);
-    }
-    editingPage = false;
-    pageInput = '';
   }
 </script>
 
@@ -232,37 +219,6 @@
       {/if}
     {/if}
   </div>
-
-  <footer class="sidebar-foot">
-    {#if editingPage}
-      <form class="page-jump-form" onsubmit={submitPageJump}>
-        <label for="page-jump-input">Стр.</label>
-        <input
-          id="page-jump-input"
-          type="number"
-          min="1"
-          max="604"
-          bind:value={pageInput}
-          placeholder={String(reader.page)}
-          onblur={() => (editingPage = false)}
-        />
-        <span>/ 604</span>
-      </form>
-    {:else}
-      <button
-        type="button"
-        class="page-foot-btn"
-        tabindex={reader.sidebarOpen ? 0 : -1}
-        onclick={() => {
-          pageInput = String(reader.page);
-          editingPage = true;
-        }}
-        use:tooltip={{ text: 'Перейти к странице', side: 'top' }}
-      >
-        Стр. {reader.page} / 604
-      </button>
-    {/if}
-  </footer>
 </div>
 
 <style>

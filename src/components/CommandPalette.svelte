@@ -193,32 +193,30 @@
   }
 </script>
 
-<!-- Always-mounted GPU scrim + Fluid Liquid Search Dock merged into topbar (ZERO mount blink!) -->
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
 <div
   class="scrim"
   class:open={reader.paletteOpen}
   onclick={() => (reader.paletteOpen = false)}
   aria-hidden={!reader.paletteOpen}
->
+></div>
+
+<div class="palette-clip" class:open={reader.paletteOpen}>
+  <svg class="dock-fillet fillet-tl" width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
+    <path d="M 11 0 L 0 0 A 10 10 0 0 1 10 10 L 11 10 Z" fill="var(--surface)" />
+  </svg>
+  <svg class="dock-fillet fillet-tr" width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
+    <path d="M 0 0 L 11 0 A 10 10 0 0 0 1 10 L 0 10 Z" fill="var(--surface)" />
+  </svg>
+
   <div
     class="palette"
     class:open={reader.paletteOpen}
     role="dialog"
     aria-modal="true"
     aria-label="Быстрый переход и поиск"
-    onclick={(e) => e.stopPropagation()}
+    aria-hidden={!reader.paletteOpen}
   >
-    <!-- Concave 10px liquid fillets connecting search dock seamlessly to topbar -->
-    <svg class="dock-fillet fillet-tl" width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
-      <path d="M 11 0 L 0 0 A 10 10 0 0 1 10 10 L 11 11 Z" fill="var(--surface)" />
-      <path d="M 0 0.5 A 10 10 0 0 1 10.5 11" fill="none" stroke="var(--edge-subtle)" stroke-width="1" />
-    </svg>
-    <svg class="dock-fillet fillet-tr" width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
-      <path d="M 0 0 L 11 0 A 10 10 0 0 0 1 10 L 0 11 Z" fill="var(--surface)" />
-      <path d="M 11 0.5 A 10 10 0 0 0 0.5 11" fill="none" stroke="var(--edge-subtle)" stroke-width="1" />
-    </svg>
-
     <div class="input-row">
       <span class="search-icon"><Icon name="search" size={16} /></span>
       <input
@@ -301,18 +299,16 @@
 </div>
 
 <style>
+  /* Desktop scrim matches .stage 1:1 so the outer shell frame stays 100% clean */
   .scrim {
     position: fixed;
     top: var(--topbar-h);
-    left: 0;
-    right: 0;
-    bottom: 0;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    border-radius: 10px;
     z-index: 88;
     background: var(--scrim);
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    padding: 0 20px 24px;
     opacity: 0;
     pointer-events: none;
     transition: opacity 210ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -325,44 +321,64 @@
     pointer-events: auto;
   }
 
-  /* Fluid Liquid Search Dock merged seamlessly into topbar */
+  .palette-clip {
+    position: fixed;
+    top: var(--topbar-h);
+    left: 50%;
+    transform: translate3d(-50%, 0, 0);
+    width: min(602px, calc(100vw - 26px));
+    padding: 0 11px 16px;
+    z-index: 89;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
   .palette {
     position: relative;
-    width: min(580px, 100%);
+    width: 100%;
     background: var(--surface);
-    border-left: 1px solid var(--edge-subtle);
-    border-right: 1px solid var(--edge-subtle);
-    border-bottom: 1px solid var(--edge-subtle);
+    border: none;
     border-radius: 0 0 14px 14px;
-    transform-origin: top center;
-    transform: translate3d(0, -14px, 0) scale(0.97);
-    opacity: 0;
-    transition:
-      transform 195ms var(--ease-out),
-      opacity 170ms cubic-bezier(0.22, 1, 0.36, 1);
-    will-change: transform, opacity;
+    transform: translate3d(0, calc(-100% - 18px), 0);
+    pointer-events: none;
+    transition: transform 205ms var(--ease-out);
+    will-change: transform;
     backface-visibility: hidden;
   }
 
   .palette.open {
-    transform: translate3d(0, 0, 0) scale(1);
-    opacity: 1;
+    transform: translate3d(0, 0, 0);
+    pointer-events: auto;
   }
 
   .dock-fillet {
     position: absolute;
     top: 0;
+    z-index: 2;
     display: block;
     overflow: visible;
     pointer-events: none;
+    transform: scale(0);
+    opacity: 0;
+    transition:
+      transform 190ms var(--ease-out),
+      opacity 110ms ease;
+    will-change: transform, opacity;
+  }
+
+  .palette-clip.open .dock-fillet {
+    transform: scale(1);
+    opacity: 1;
   }
 
   .fillet-tl {
-    left: -10px;
+    left: 1px;
+    transform-origin: top right;
   }
 
   .fillet-tr {
-    right: -10px;
+    right: 1px;
+    transform-origin: top left;
   }
 
   .input-row {
@@ -515,15 +531,24 @@
   @media (max-width: 720px) {
     .scrim {
       top: 52px;
-      padding: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      border-radius: 0;
+    }
+
+    .palette-clip {
+      top: 52px;
+      left: 0;
+      right: 0;
+      transform: none;
+      width: 100%;
+      padding: 0 0 16px;
     }
 
     .palette {
       width: 100%;
-      border-left: none;
-      border-right: none;
       border-radius: 0 0 16px 16px;
-      transform-origin: top right;
     }
 
     .dock-fillet {

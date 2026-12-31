@@ -8,9 +8,21 @@
 
   let { onResetView }: Props = $props();
 
-  const zoomSteps = [0.85, 1, 1.15, 1.3, 1.5, 1.75];
-  const modalFontSteps = [0.85, 1, 1.15, 1.35];
+  let windowWidth = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
+  const isMobile = $derived(windowWidth <= 720);
+  const zoomMin = $derived(isMobile ? 1 : 0.85);
+  const zoomMax = 2.0;
+  const fontMin = 0.8;
+  const fontMax = 1.5;
+
   const isCustomZoom = $derived(Math.abs(reader.zoom - 1) > 0.02);
+  const isCustomFont = $derived(Math.abs(reader.modalFontScale - 1) > 0.02);
+  const zoomPct = $derived(
+    Math.max(0, Math.min(100, ((reader.zoom - zoomMin) / (zoomMax - zoomMin)) * 100))
+  );
+  const fontPct = $derived(
+    Math.max(0, Math.min(100, ((reader.modalFontScale - fontMin) / (fontMax - fontMin)) * 100))
+  );
 
   function onWindowPointerDown(e: PointerEvent) {
     if (!reader.settingsOpen) return;
@@ -20,9 +32,8 @@
   }
 </script>
 
-<svelte:window onpointerdown={onWindowPointerDown} />
+<svelte:window onpointerdown={onWindowPointerDown} onresize={() => (windowWidth = window.innerWidth)} />
 
-<!-- Always-mounted GPU scrim (fades smoothly via opacity, zero mount blink!) -->
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
 <div
   class="settings-scrim"
@@ -31,28 +42,25 @@
   aria-hidden={!reader.settingsOpen}
 ></div>
 
-<!-- Always-mounted Fluid Liquid Corner Settings Dock merged seamlessly into topbar + right frame -->
-<aside
-  class="settings-dock"
-  class:open={reader.settingsOpen}
-  role="dialog"
-  aria-label="Настройки"
-  aria-hidden={!reader.settingsOpen}
-  data-settings-root
->
-  <!-- Top-left concave 10px liquid fillet connecting dock to topbar -->
+<div class="settings-clip" class:open={reader.settingsOpen} data-settings-root>
+  <!-- Top-left concave 10px liquid fillet anchored to topbar, scales cleanly on GPU -->
   <svg class="dock-fillet fillet-tl" width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
-    <path d="M 11 0 L 0 0 A 10 10 0 0 1 10 10 L 11 11 Z" fill="var(--surface)" />
-    <path d="M 0 0.5 A 10 10 0 0 1 10.5 11" fill="none" stroke="var(--edge-subtle)" stroke-width="1" />
+    <path d="M 11 0 L 0 0 A 10 10 0 0 1 10 10 L 11 10 Z" fill="var(--surface)" />
   </svg>
 
-  <!-- Bottom-right concave 10px liquid fillet connecting dock to right frame edge -->
-  <svg class="dock-fillet fillet-br" width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
-    <path d="M 11 0 L 0 0 A 10 10 0 0 1 10 10 L 11 11 Z" fill="var(--surface)" />
-    <path d="M 0 0.5 A 10 10 0 0 1 10.5 11" fill="none" stroke="var(--edge-subtle)" stroke-width="1" />
-  </svg>
+  <aside
+    class="settings-dock"
+    class:open={reader.settingsOpen}
+    role="dialog"
+    aria-label="Настройки"
+    aria-hidden={!reader.settingsOpen}
+  >
+    <!-- Bottom-right concave 10px liquid fillet riding smoothly down the right frame edge on GPU -->
+    <svg class="dock-fillet fillet-br" width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
+      <path d="M 11 0 L 0 0 A 10 10 0 0 1 10 10 L 11 10 Z" fill="var(--surface)" />
+    </svg>
 
-  <div class="settings-body">
+    <div class="settings-body">
   <div class="group">
     <div class="label">Тема</div>
     <div class="segmented three">
@@ -106,47 +114,53 @@
         <span class="kbd-hint">Ctrl+± / пинч</span>
       {/if}
     </div>
-    <div class="zoom-grid">
-      {#each zoomSteps as z (z)}
-        <button
-          type="button"
-          class="zoom-chip"
-          class:hide-mobile={z < 1}
-          class:active={Math.abs(reader.zoom - z) < 0.04}
-          tabindex={reader.settingsOpen ? 0 : -1}
-          onclick={() => reader.setZoom(z)}
-        >
-          {Math.round(z * 100)}%
-        </button>
-      {/each}
-    </div>
+    <input
+      type="range"
+      class="range-slider"
+      min={zoomMin}
+      max={zoomMax}
+      step={0.05}
+      value={Math.max(zoomMin, Math.min(zoomMax, reader.zoom))}
+      style={`--pct: ${zoomPct.toFixed(1)}%`}
+      tabindex={reader.settingsOpen ? 0 : -1}
+      aria-label="Масштаб страницы"
+      oninput={(e) => reader.setZoom(Number((e.currentTarget as HTMLInputElement).value))}
+    />
   </div>
 
   <div class="divider"></div>
 
   <div class="group">
     <div class="label-row">
-      <span class="label">Шрифт в модалке</span>
-      <span class="kbd-hint">{Math.round(reader.modalFontScale * 100)}%</span>
-    </div>
-    <div class="font-grid">
-      {#each modalFontSteps as fs (fs)}
+      <span class="label">Шрифт в модалке · {Math.round(reader.modalFontScale * 100)}%</span>
+      {#if isCustomFont}
         <button
           type="button"
-          class="zoom-chip"
-          class:active={Math.abs(reader.modalFontScale - fs) < 0.04}
+          class="reset-link"
           tabindex={reader.settingsOpen ? 0 : -1}
-          onclick={() => reader.setModalFontScale(fs)}
+          onclick={() => reader.setModalFontScale(1)}
         >
-          {Math.round(fs * 100)}%
+          Сбросить
         </button>
-      {/each}
+      {/if}
     </div>
+    <input
+      type="range"
+      class="range-slider"
+      min={fontMin}
+      max={fontMax}
+      step={0.05}
+      value={Math.max(fontMin, Math.min(fontMax, reader.modalFontScale))}
+      style={`--pct: ${fontPct.toFixed(1)}%`}
+      tabindex={reader.settingsOpen ? 0 : -1}
+      aria-label="Размер шрифта в модалке"
+      oninput={(e) => reader.setModalFontScale(Number((e.currentTarget as HTMLInputElement).value))}
+    />
   </div>
 
-  <div class="divider"></div>
+  <div class="divider desktop-only"></div>
 
-  <div class="group">
+  <div class="group desktop-only">
     <button
       type="button"
       class="action-row"
@@ -194,7 +208,8 @@
     </button>
   </div>
   </div>
-</aside>
+  </aside>
+</div>
 
 <style>
   .settings-scrim {
@@ -224,58 +239,72 @@
     }
   }
 
-  /* Fluid Liquid Corner Dock merged into topbar & right frame — ZERO detached box! */
-  .settings-dock {
+  .settings-clip {
     position: fixed;
     top: var(--topbar-h);
-    right: 0;
-    width: 280px;
+    right: 8px;
+    padding-left: 11px;
+    padding-bottom: 12px;
     z-index: 56;
-    background: var(--surface);
-    border-left: 1px solid var(--edge-subtle);
-    border-bottom: 1px solid var(--edge-subtle);
-    border-radius: 0 0 0 12px;
-    transform-origin: top right;
-    transform: translate3d(0, -10px, 0) scale(0.95);
-    opacity: 0;
+    overflow: hidden;
     pointer-events: none;
-    transition:
-      transform 195ms var(--ease-out),
-      opacity 170ms cubic-bezier(0.22, 1, 0.36, 1);
-    will-change: transform, opacity;
+  }
+
+  .settings-dock {
+    position: relative;
+    width: 280px;
+    background: var(--surface);
+    border: none;
+    border-radius: 0 0 0 12px;
+    transform: translate3d(0, calc(-100% - 14px), 0);
+    pointer-events: none;
+    transition: transform 210ms var(--ease-out);
+    will-change: transform;
     backface-visibility: hidden;
   }
 
+  .settings-dock.open {
+    transform: translate3d(0, 0, 0);
+    pointer-events: auto;
+  }
+
   .settings-body {
-    padding: 12px 16px 14px 14px;
+    padding: 12px 14px 14px 14px;
     display: flex;
     flex-direction: column;
     gap: 10px;
   }
 
-  .settings-dock.open {
-    transform: translate3d(0, 0, 0) scale(1);
-    opacity: 1;
-    pointer-events: auto;
-  }
-
   .dock-fillet {
     position: absolute;
+    z-index: 2;
     display: block;
     overflow: visible;
     pointer-events: none;
   }
 
-  /* Seamless 10px concave liquid curve connecting left edge of dock to topbar */
+  /* Top-left concave 10px liquid fillet anchored to topbar, scales on GPU */
   .fillet-tl {
     top: 0;
-    left: -10px;
+    left: 1px;
+    transform-origin: top right;
+    transform: scale(0);
+    opacity: 0;
+    transition:
+      transform 190ms var(--ease-out),
+      opacity 110ms ease;
+    will-change: transform, opacity;
   }
 
-  /* Seamless 10px concave liquid curve connecting bottom of dock to right edge of stage */
+  .settings-clip.open .fillet-tl {
+    transform: scale(1);
+    opacity: 1;
+  }
+
+  /* Bottom-right concave 10px liquid fillet slides down with the dock on GPU */
   .fillet-br {
     bottom: -10px;
-    right: 8px;
+    right: 0;
   }
 
   .group {
@@ -359,36 +388,64 @@
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
   }
 
-  .zoom-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 4px;
+  .range-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 22px;
+    background: transparent;
+    cursor: pointer;
+    margin: 2px 0;
   }
 
-  .font-grid {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 4px;
+  .range-slider::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 999px;
+    background: linear-gradient(
+      to right,
+      var(--accent) 0%,
+      var(--accent) var(--pct, 50%),
+      var(--canvas) var(--pct, 50%),
+      var(--canvas) 100%
+    );
   }
 
-  .zoom-chip {
-    height: 28px;
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 500;
+  .range-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    margin-top: -5px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid var(--surface);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+    transition: transform 110ms var(--ease-out);
+  }
+
+  .range-slider:active::-webkit-slider-thumb {
+    transform: scale(1.14);
+  }
+
+  .range-slider::-moz-range-track {
+    height: 6px;
+    border-radius: 999px;
     background: var(--canvas);
-    color: var(--text-2);
-    transition: background-color 110ms var(--ease-out), color 110ms var(--ease-out);
   }
 
-  .zoom-chip:hover {
-    background: var(--hover);
-    color: var(--text);
+  .range-slider::-moz-range-progress {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--accent);
   }
 
-  .zoom-chip.active {
-    background: var(--accent-bg);
-    color: var(--accent);
+  .range-slider::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid var(--surface);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
   }
 
   .action-row {
@@ -446,15 +503,17 @@
     font-weight: 500;
   }
 
-  /* Same fluid liquid corner dock on mobile — flush to topbar & right edge with concave fillet! */
   @media (max-width: 720px) {
     .settings-scrim {
       top: 52px;
     }
 
-    .settings-dock {
+    .settings-clip {
       top: 52px;
       right: 0;
+    }
+
+    .settings-dock {
       width: min(300px, calc(100vw - 24px));
     }
 
@@ -466,7 +525,7 @@
     }
 
     .fillet-br {
-      right: 0;
+      display: none;
     }
 
     .seg-btn {
@@ -474,25 +533,20 @@
       font-size: 13px;
     }
 
-    .zoom-chip {
-      height: 36px;
-      font-size: 12.5px;
-    }
-
-    .zoom-chip.hide-mobile {
+    .desktop-only {
       display: none;
     }
 
-    .zoom-grid {
-      grid-template-columns: repeat(5, 1fr);
+    .range-slider {
+      height: 28px;
     }
 
-    .action-row {
-      height: 40px;
-      font-size: 13.5px;
+    .range-slider::-webkit-slider-thumb {
+      width: 20px;
+      height: 20px;
+      margin-top: -7px;
     }
 
-    .action-row kbd,
     .kbd-hint {
       display: none;
     }

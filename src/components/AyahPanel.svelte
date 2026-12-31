@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import {
     loadAyahV2Codes,
     loadRussianTranslation,
@@ -8,7 +9,6 @@
   import { reader } from '../lib/state.svelte';
   import {
     ensureTajweedFontCss,
-    getTajweedDarkPaletteName,
     getTajweedFontFamily,
     preloadTajweedFont,
   } from '../lib/tajweed-font';
@@ -24,9 +24,10 @@
 
   let { meta, getNeighborAyah, onStepAyah }: Props = $props();
 
-  let translationMap = $state<Record<string, string> | null>(null);
-  let tafsirMap = $state<Record<string, string> | null>(null);
-  let v2CodesMap = $state<Record<string, [number, string]> | null>(null);
+  // Use $state.raw so Svelte 5 never wraps 6,236-entry dictionaries in deep reactive Proxies
+  let translationMap = $state.raw<Record<string, string> | null>(null);
+  let tafsirMap = $state.raw<Record<string, string> | null>(null);
+  let v2CodesMap = $state.raw<Record<string, [number, string]> | null>(null);
   let loading = $state(false);
   let copied = $state(false);
   let bodyEl = $state<HTMLDivElement | null>(null);
@@ -57,25 +58,46 @@
     const _key = displayAyah ? `${displayAyah.s}:${displayAyah.a}` : '';
     if (_key && bodyEl) {
       bodyEl.scrollTop = 0;
+      const slots = bodyEl.querySelectorAll<HTMLElement>('.ayah-slot');
+      for (const s of slots) s.scrollTop = 0;
     }
   });
 
+  function loadModalData() {
+    if ((translationMap && tafsirMap && v2CodesMap) || loading) return;
+    loading = true;
+    Promise.all([
+      translationMap ? Promise.resolve(translationMap) : loadRussianTranslation(),
+      tafsirMap ? Promise.resolve(tafsirMap) : loadTafsirSaadi(),
+      v2CodesMap ? Promise.resolve(v2CodesMap) : loadAyahV2Codes(),
+    ])
+      .then(([tr, tf, v2]) => {
+        translationMap = tr;
+        tafsirMap = tf;
+        v2CodesMap = v2;
+      })
+      .finally(() => {
+        loading = false;
+      });
+  }
+
+  // Warm up modal data and current page font after initial paint
+  onMount(() => {
+    const timer = setTimeout(() => {
+      loadModalData();
+      preloadTajweedFont(reader.page);
+    }, 650);
+    return () => clearTimeout(timer);
+  });
+
+  // Pre-warm QCF4 font for the visible page whenever the user turns pages
   $effect(() => {
-    if (reader.activeAyah && (!translationMap || !tafsirMap || !v2CodesMap) && !loading) {
-      loading = true;
-      Promise.all([
-        translationMap ? Promise.resolve(translationMap) : loadRussianTranslation(),
-        tafsirMap ? Promise.resolve(tafsirMap) : loadTafsirSaadi(),
-        v2CodesMap ? Promise.resolve(v2CodesMap) : loadAyahV2Codes(),
-      ])
-        .then(([tr, tf, v2]) => {
-          translationMap = tr;
-          tafsirMap = tf;
-          v2CodesMap = v2;
-        })
-        .finally(() => {
-          loading = false;
-        });
+    preloadTajweedFont(reader.page);
+  });
+
+  $effect(() => {
+    if (reader.activeAyah) {
+      loadModalData();
     }
   });
 
@@ -151,22 +173,32 @@
 
   const isMobileViewport = () => typeof window !== 'undefined' && window.innerWidth <= 720;
 
-  function settleAyahCarousel(targetPercent: string, onDone?: () => void) {
+  function settleAyahCarousel(targetPercent: string, durationMs: number, onDone?: () => void) {
     if (!carouselEl) {
       onDone?.();
       return;
     }
+    const el = carouselEl;
     ayahSettling = true;
-    carouselEl.style.transition = 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1)';
-    carouselEl.style.transform = `translate3d(${targetPercent}, 0, 0)`;
-    setTimeout(() => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      el.removeEventListener('transitionend', onEnd);
       if (onDone) onDone();
-      if (carouselEl) {
-        carouselEl.style.transition = 'none';
-        carouselEl.style.transform = 'translate3d(-33.3333%, 0, 0)';
-      }
-      ayahSettling = false;
-    }, 195);
+      requestAnimationFrame(() => {
+        el.style.transition = 'none';
+        el.style.transform = 'translate3d(-33.3333%, 0, 0)';
+        ayahSettling = false;
+      });
+    };
+    const onEnd = (ev: TransitionEvent) => {
+      if (ev.target === el && ev.propertyName === 'transform') finish();
+    };
+    el.addEventListener('transitionend', onEnd);
+    el.style.transition = `transform ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+    el.style.transform = `translate3d(${targetPercent}, 0, 0)`;
+    setTimeout(finish, durationMs + 40);
   }
 
   function resetSheetDismiss(animate: boolean) {
@@ -217,13 +249,11 @@
 
     if (sheetGesture === 'pending') {
       if (Math.hypot(dx, dy) < 8) return;
+      const activeSlot = bodyEl?.querySelectorAll<HTMLElement>('.ayah-slot')[1] ?? null;
+      const atTop = activeSlot ? activeSlot.scrollTop <= 1 : (bodyEl ? bodyEl.scrollTop <= 1 : true);
       if (Math.abs(dx) > Math.abs(dy) * 1.15) {
         sheetGesture = 'swipe-x';
-      } else if (
-        dy > 0 &&
-        isMobileViewport() &&
-        (startedInHeader || (bodyEl ? bodyEl.scrollTop <= 1 : true))
-      ) {
+      } else if (dy > 0 && isMobileViewport() && (startedInHeader || atTop)) {
         sheetGesture = 'dismiss';
       } else {
         sheetGesture = 'scroll';
@@ -248,7 +278,6 @@
       const blocked = (dx > 0 && !nextAyah) || (dx < 0 && !prevAyah);
       const effDx = blocked ? dx * 0.22 : dx;
       currentDragX = dx;
-      // 1:1 finger-glued 3-slot ViewPager: neighbor ayah slides in live beside your finger!
       if (carouselEl) {
         carouselEl.style.transition = 'none';
         carouselEl.style.transform = `translate3d(calc(-33.3333% + ${effDx.toFixed(1)}px), 0, 0)`;
@@ -286,22 +315,21 @@
         const dir = currentDragX > 0 ? 'right' : 'left';
         const hasNeighbor = dir === 'right' ? Boolean(nextAyah) : Boolean(prevAyah);
         if (hasNeighbor) {
-          // Single continuous settle onto the already-visible neighbor ayah (ZERO second animation!)
-          settleAyahCarousel(dir === 'right' ? '0%' : '-66.6667%', () => {
+          const dur = velocityX > 0.75 ? 165 : velocityX > 0.35 ? 195 : 225;
+          settleAyahCarousel(dir === 'right' ? '0%' : '-66.6667%', dur, () => {
             onStepAyah(dir === 'right' ? 1 : -1);
           });
           sheetGesture = 'none';
           return;
         }
       }
-      settleAyahCarousel('-33.3333%');
+      settleAyahCarousel('-33.3333%', 195);
     }
 
     sheetGesture = 'none';
   }
 </script>
 
-<!-- Always-mounted GPU scrim + sheet/modal (ZERO 1-frame WebView mount blink!) -->
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
 <div
   bind:this={scrimEl}
@@ -382,7 +410,7 @@
                     class="arabic-text qcf-v4"
                     dir="rtl"
                     lang="ar"
-                    style={`font-family: ${slotView.fontFamily}; font-palette: ${reader.resolvedTheme === 'dark' ? getTajweedDarkPaletteName(slotView.fontPage) : 'normal'};`}
+                    style={`font-family: ${slotView.fontFamily};`}
                   >
                     {slotView.glyphs}
                   </div>
@@ -406,18 +434,14 @@
                   </div>
                 {/if}
 
-                {#if reader.showTafsir}
+                {#if reader.showTafsir && (slotView.tafsir || loading)}
                   <div class="divider"></div>
                   <div class="section">
-                    <div class="section-label">
-                      ТАФСИР · АС-СААДИ{#if slotView.tafsir?.groupedTo}{' '}· аяты {slotView.ayah.a}–{slotView.tafsir.groupedTo}{/if}
-                    </div>
+                    <div class="section-label">ТАФСИР · АС-СААДИ</div>
                     {#if loading && !slotView.tafsir}
                       <p class="body-text muted">Загрузка тафсира…</p>
                     {:else if slotView.tafsir}
                       <div class="tafsir-text">{slotView.tafsir.text}</div>
-                    {:else}
-                      <p class="body-text muted">Тафсир для этого аята не найден</p>
                     {/if}
                   </div>
                 {/if}
@@ -571,7 +595,6 @@
     padding: 20px 26px 22px;
   }
 
-  /* Official KFGQPC QPC V4 COLRv1 Tajweed — zero inline spans, zero Arabic shaping bugs! */
   .arabic-text {
     margin: 2px 0 18px;
     font-family: var(--font-mushaf-modal);
@@ -585,6 +608,12 @@
   .arabic-text.qcf-v4 {
     font-size: calc(34px * var(--mfs, 1));
     line-height: 2.05;
+  }
+
+  /* Universal Dark Mode Tajweed (works identically on WebKitGTK Linux & Android WebView):
+     inverts black ink to crisp #ededed white while hue-rotate(180deg) preserves exact Tajweed hues! */
+  :global(:root[data-theme='dark']) .arabic-text.qcf-v4 {
+    filter: invert(0.93) hue-rotate(180deg) saturate(1.15);
   }
 
   .divider {
@@ -642,7 +671,7 @@
     display: none;
   }
 
-  /* Native-style mobile bottom sheet (<= 720px): pure slide-up from bottom, zero flicker! */
+  /* Mobile bottom sheet (<= 720px) */
   @media (max-width: 720px) {
     .scrim {
       align-items: flex-end;
@@ -651,6 +680,7 @@
 
     .panel {
       width: 100%;
+      height: 76dvh;
       max-height: 82dvh;
       border-radius: 20px 20px 0 0;
       border-left: none;
@@ -659,6 +689,22 @@
       transform: translate3d(0, 100%, 0);
       opacity: 1;
       transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .panel-body {
+      overflow: hidden;
+    }
+
+    .ayah-carousel {
+      height: 100%;
+    }
+
+    .ayah-slot {
+      height: 100%;
+      overflow-y: auto;
+      overscroll-behavior-y: contain;
+      -webkit-overflow-scrolling: touch;
+      contain: layout paint;
     }
 
     .panel.open {
