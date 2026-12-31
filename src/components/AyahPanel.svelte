@@ -30,10 +30,11 @@
   let loading = $state(false);
   let copied = $state(false);
   let bodyEl = $state<HTMLDivElement | null>(null);
+  let slideTrackEl = $state<HTMLDivElement | null>(null);
   let panelEl = $state<HTMLDivElement | null>(null);
   let scrimEl = $state<HTMLDivElement | null>(null);
 
-  // ---- Mobile Bottom Sheet Gestures (drag down to dismiss + 1-finger horizontal RTL swipe to step ayahs) ----
+  // ---- Mobile Bottom Sheet Gestures (drag down to dismiss + fluid 1:1 slide-out/slide-in ayah swipe) ----
   let sheetGesture: 'none' | 'pending' | 'dismiss' | 'swipe-x' | 'scroll' = 'none';
   let touchStartX = 0;
   let touchStartY = 0;
@@ -41,27 +42,96 @@
   let currentDragY = 0;
   let currentDragX = 0;
   let startedInHeader = false;
+  let ayahSlideAnimating = false;
 
   const isMobileViewport = () => typeof window !== 'undefined' && window.innerWidth <= 720;
 
   function resetSheetTransform(animate: boolean) {
-    if (!panelEl) return;
-    panelEl.style.transition = animate ? 'transform 165ms var(--ease-out)' : 'none';
-    panelEl.style.transform = 'translate3d(0, 0, 0)';
+    if (panelEl) {
+      panelEl.style.transition = animate ? 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
+      panelEl.style.transform = 'translate3d(0, 0, 0)';
+    }
     if (scrimEl) {
-      scrimEl.style.transition = animate ? 'opacity 165ms var(--ease-out)' : 'none';
+      scrimEl.style.transition = animate ? 'opacity 190ms ease-out' : 'none';
       scrimEl.style.opacity = '';
     }
     if (animate) {
       setTimeout(() => {
         if (panelEl) panelEl.style.transition = '';
         if (scrimEl) scrimEl.style.transition = '';
-      }, 175);
+      }, 200);
     }
   }
 
+  function resetTrackTransform(animate: boolean) {
+    if (!slideTrackEl) return;
+    slideTrackEl.style.transition = animate
+      ? 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 170ms ease-out'
+      : 'none';
+    slideTrackEl.style.transform = 'translate3d(0, 0, 0)';
+    slideTrackEl.style.opacity = '1';
+    if (animate) {
+      setTimeout(() => {
+        if (slideTrackEl) {
+          slideTrackEl.style.transition = '';
+          slideTrackEl.style.opacity = '';
+        }
+      }, 200);
+    }
+  }
+
+  function animateAyahSwipe(direction: 'right' | 'left', delta: -1 | 1) {
+    if (!slideTrackEl || ayahSlideAnimating) {
+      onStepAyah(delta);
+      return;
+    }
+    ayahSlideAnimating = true;
+    const w = slideTrackEl.clientWidth || 360;
+    const outX = direction === 'right' ? w * 0.55 : -w * 0.55;
+    const inX = direction === 'right' ? -w * 0.35 : w * 0.35;
+
+    // 1. Glide outgoing ayah smoothly out in swipe direction
+    slideTrackEl.style.transition =
+      'transform 125ms cubic-bezier(0.22, 1, 0.36, 1), opacity 115ms ease-out';
+    slideTrackEl.style.transform = `translate3d(${outX.toFixed(1)}px, 0, 0)`;
+    slideTrackEl.style.opacity = '0';
+
+    setTimeout(() => {
+      onStepAyah(delta);
+      if (!slideTrackEl) {
+        ayahSlideAnimating = false;
+        return;
+      }
+      // 2. Position incoming ayah on the opposite side (instant, invisible)
+      slideTrackEl.style.transition = 'none';
+      slideTrackEl.style.transform = `translate3d(${inX.toFixed(1)}px, 0, 0)`;
+      slideTrackEl.style.opacity = '0';
+
+      // 3. Glide incoming ayah smoothly into place
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (!slideTrackEl) {
+            ayahSlideAnimating = false;
+            return;
+          }
+          slideTrackEl.style.transition =
+            'transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out';
+          slideTrackEl.style.transform = 'translate3d(0, 0, 0)';
+          slideTrackEl.style.opacity = '1';
+          setTimeout(() => {
+            if (slideTrackEl) {
+              slideTrackEl.style.transition = '';
+              slideTrackEl.style.opacity = '';
+            }
+            ayahSlideAnimating = false;
+          }, 210);
+        });
+      });
+    }, 120);
+  }
+
   function onSheetTouchStart(e: TouchEvent) {
-    if (e.touches.length !== 1) {
+    if (e.touches.length !== 1 || ayahSlideAnimating) {
       sheetGesture = 'none';
       return;
     }
@@ -87,8 +157,8 @@
     const dy = t.clientY - touchStartY;
 
     if (sheetGesture === 'pending') {
-      if (Math.hypot(dx, dy) < 9) return;
-      if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+      if (Math.hypot(dx, dy) < 8) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.15) {
         sheetGesture = 'swipe-x';
       } else if (dy > 0 && isMobileViewport() && (startedInHeader || (bodyEl ? bodyEl.scrollTop <= 1 : true))) {
         sheetGesture = 'dismiss';
@@ -107,15 +177,18 @@
       }
       if (scrimEl) {
         scrimEl.style.transition = 'none';
-        const fade = Math.max(0.15, 1 - currentDragY / 360);
+        const fade = Math.max(0, 1 - currentDragY / 380);
         scrimEl.style.opacity = fade.toFixed(3);
       }
     } else if (sheetGesture === 'swipe-x') {
       e.preventDefault();
       currentDragX = dx;
-      if (panelEl) {
-        panelEl.style.transition = 'none';
-        panelEl.style.transform = `translate3d(${(dx * 0.22).toFixed(1)}px, 0, 0)`;
+      // Slide ONLY the inner ayah content 1:1 with finger while keeping sheet chrome rock-solid
+      if (slideTrackEl) {
+        slideTrackEl.style.transition = 'none';
+        slideTrackEl.style.transform = `translate3d(${(dx * 0.85).toFixed(1)}px, 0, 0)`;
+        const fade = Math.max(0.35, 1 - Math.abs(dx) / 360);
+        slideTrackEl.style.opacity = fade.toFixed(3);
       }
     }
   }
@@ -131,14 +204,14 @@
       const velocityY = currentDragY / dt;
       if (currentDragY > 78 || (currentDragY > 28 && velocityY > 0.42)) {
         if (panelEl) {
-          panelEl.style.transition = 'transform 155ms var(--ease-out)';
+          panelEl.style.transition = 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)';
           panelEl.style.transform = 'translate3d(0, 100%, 0)';
         }
         if (scrimEl) {
-          scrimEl.style.transition = 'opacity 150ms var(--ease-out)';
+          scrimEl.style.transition = 'opacity 170ms ease-out';
           scrimEl.style.opacity = '0';
         }
-        setTimeout(() => reader.closeAyah(), 140);
+        setTimeout(() => reader.closeAyah(), 165);
       } else {
         resetSheetTransform(true);
       }
@@ -146,9 +219,11 @@
       const velocityX = Math.abs(currentDragX) / dt;
       if (Math.abs(currentDragX) > 46 || (Math.abs(currentDragX) > 22 && velocityX > 0.35)) {
         // RTL Quran convention: swipe RIGHT -> next ayah, swipe LEFT -> previous ayah
-        onStepAyah(currentDragX > 0 ? 1 : -1);
+        const dir = currentDragX > 0 ? 'right' : 'left';
+        animateAyahSwipe(dir, dir === 'right' ? 1 : -1);
+      } else {
+        resetTrackTransform(true);
       }
-      resetSheetTransform(true);
     }
 
     sheetGesture = 'none';
@@ -313,6 +388,7 @@
 
       <!-- Scrollable middle content ONLY -->
       <div bind:this={bodyEl} class="panel-body" style={`--mfs: ${reader.modalFontScale};`}>
+        <div bind:this={slideTrackEl} class="ayah-slide-track">
         {#if useV4Font}
           <div
             class="arabic-text qcf-v4"
@@ -357,6 +433,7 @@
             {/if}
           </div>
         {/if}
+        </div>
       </div>
 
       <!-- Fixed bottom footer -->
@@ -465,7 +542,13 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     padding: 20px 26px 22px;
+  }
+
+  .ayah-slide-track {
+    will-change: transform, opacity;
+    backface-visibility: hidden;
   }
 
   /* Official KFGQPC QPC V4 COLRv1 Tajweed — zero inline spans, zero Arabic shaping bugs! */

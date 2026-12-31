@@ -150,7 +150,8 @@
       const dist = Math.hypot(dx, dy);
       const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
       const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-      const nextZoom = Math.max(0.85, Math.min(3.0, touchPinchStartZoom * (dist / touchPinchStartDist)));
+      const minZoom = windowWidth <= 720 ? 1.0 : 0.85;
+      const nextZoom = Math.max(minZoom, Math.min(3.0, touchPinchStartZoom * (dist / touchPinchStartDist)));
       const [nx, ny] = clampPan(
         touchLivePanX + (midX - touchLastX),
         touchLivePanY + (midY - touchLastY),
@@ -185,20 +186,75 @@
     } else if (touchMode === 'swipe') {
       const dx = t.clientX - touchStartX;
       const dy = t.clientY - touchStartY;
-      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+      if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
         e.preventDefault();
         isGesturing = true;
         smoothTransform = false;
-        // Subtle damped drag feedback so swiping feels tactile and immediate
-        applyTransformDom(1, dx * 0.35, 0);
+        // Fluid 1:1 damped drag feedback with gentle fade as page moves
+        applyTransformDom(1, dx * 0.65, 0);
+        if (zoomLayerEl) {
+          const fade = Math.max(0.55, 1 - Math.abs(dx) / 520);
+          zoomLayerEl.style.opacity = fade.toFixed(3);
+        }
       }
     }
+  }
+
+  let pageSwipeAnimating = false;
+
+  function animatePageSwipeTransition(direction: 'right' | 'left', turnFn: () => void) {
+    if (!zoomLayerEl || pageSwipeAnimating) {
+      turnFn();
+      return;
+    }
+    pageSwipeAnimating = true;
+    const outX = direction === 'right' ? windowWidth * 0.42 : -windowWidth * 0.42;
+    const inX = direction === 'right' ? -windowWidth * 0.24 : windowWidth * 0.24;
+
+    // 1. Glide outgoing page smoothly out
+    zoomLayerEl.style.transition = 'transform 130ms cubic-bezier(0.22, 1, 0.36, 1), opacity 120ms ease-out';
+    applyTransformDom(1, outX, 0);
+    zoomLayerEl.style.opacity = '0';
+
+    setTimeout(() => {
+      turnFn();
+      if (!zoomLayerEl) {
+        pageSwipeAnimating = false;
+        return;
+      }
+      // 2. Position incoming page on opposite side (instant, invisible)
+      zoomLayerEl.style.transition = 'none';
+      applyTransformDom(1, inX, 0);
+      zoomLayerEl.style.opacity = '0';
+
+      // 3. Glide incoming page smoothly into center
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (!zoomLayerEl) {
+            pageSwipeAnimating = false;
+            return;
+          }
+          zoomLayerEl.style.transition = 'transform 195ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out';
+          applyTransformDom(1, 0, 0);
+          zoomLayerEl.style.opacity = '1';
+          setTimeout(() => {
+            if (zoomLayerEl) {
+              zoomLayerEl.style.transition = '';
+              zoomLayerEl.style.opacity = '';
+            }
+            pageSwipeAnimating = false;
+          }, 205);
+        });
+      });
+    }, 125);
   }
 
   function onViewportTouchEnd(e: TouchEvent) {
     if (touchMode === 'pinch') {
       if (e.touches.length < 2) {
-        const finalZ = Math.abs(touchLiveZoom - 1) < 0.04 ? 1 : Number(touchLiveZoom.toFixed(3));
+        const minZoom = windowWidth <= 720 ? 1.0 : 0.85;
+        const clamped = Math.max(minZoom, touchLiveZoom);
+        const finalZ = Math.abs(clamped - 1) < 0.04 ? 1 : Number(clamped.toFixed(3));
         const [fx, fy] = clampPan(touchLivePanX, touchLivePanY, finalZ);
         panX = fx;
         panY = fy;
@@ -225,16 +281,25 @@
       const dy = t ? t.clientY - touchStartY : 0;
       const dt = Math.max(1, Date.now() - touchStartTime);
       const velocity = Math.abs(dx) / dt;
+      const shouldTurn =
+        isGesturing &&
+        Math.abs(dx) > Math.abs(dy) * 1.15 &&
+        (Math.abs(dx) > 46 || (Math.abs(dx) > 22 && velocity > 0.35));
 
-      if (isGesturing && Math.abs(dx) > Math.abs(dy) * 1.15 && (Math.abs(dx) > 46 || (Math.abs(dx) > 22 && velocity > 0.35))) {
-        // RTL Medina Mushaf: swipe RIGHT -> next page, swipe LEFT -> previous page
-        if (dx > 0) {
-          reader.nextPage(isSpread);
-        } else {
-          reader.prevPage(isSpread);
+      isGesturing = false;
+      touchMode = 'none';
+
+      if (shouldTurn) {
+        const dir = dx > 0 ? 'right' : 'left';
+        const canTurn = dir === 'right' ? canNext : canPrev;
+        if (canTurn) {
+          animatePageSwipeTransition(dir, () => {
+            if (dir === 'right') reader.nextPage(isSpread);
+            else reader.prevPage(isSpread);
+          });
+          return;
         }
-      } else if (!isGesturing && Math.abs(dx) < 10 && Math.abs(dy) < 10 && dt < 260) {
-        // Double-tap resets zoom when zoomed in
+      } else if (Math.abs(dx) < 10 && Math.abs(dy) < 10 && dt < 260) {
         const now = Date.now();
         if (now - lastTapAt < 300 && reader.zoom > 1.02) {
           resetView();
@@ -244,13 +309,18 @@
         }
       }
 
-      isGesturing = false;
-      smoothTransform = true;
-      applyTransformDom(reader.zoom, panX, panY);
-      setTimeout(() => {
-        smoothTransform = false;
-      }, 170);
-      touchMode = 'none';
+      // Spring smoothly back to center if threshold not crossed
+      if (zoomLayerEl) {
+        zoomLayerEl.style.transition = 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease-out';
+        applyTransformDom(reader.zoom, panX, panY);
+        zoomLayerEl.style.opacity = '1';
+        setTimeout(() => {
+          if (zoomLayerEl) {
+            zoomLayerEl.style.transition = '';
+            zoomLayerEl.style.opacity = '';
+          }
+        }, 185);
+      }
     }
   }
 

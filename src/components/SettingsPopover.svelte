@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { directionalPop } from '../lib/motion';
+  import { directionalPop, scrimFade } from '../lib/motion';
   import { reader } from '../lib/state.svelte';
   import Icon from './Icon.svelte';
 
@@ -25,7 +25,11 @@
 
 {#if reader.settingsOpen}
   <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-  <div class="settings-scrim" onclick={() => (reader.settingsOpen = false)}></div>
+  <div
+    class="settings-scrim"
+    onclick={() => (reader.settingsOpen = false)}
+    transition:scrimFade={{ duration: 200 }}
+  ></div>
   <div
     class="settings-popover"
     role="dialog"
@@ -83,6 +87,7 @@
           <button
             type="button"
             class="zoom-chip"
+            class:hide-mobile={z < 1}
             class:active={Math.abs(reader.zoom - z) < 0.04}
             onclick={() => reader.setZoom(z)}
           >
@@ -387,6 +392,14 @@
     .zoom-chip {
       height: 36px;
       font-size: 12.5px;
+    }
+
+    .zoom-chip.hide-mobile {
+      display: none;
+    }
+
+    .zoom-grid {
+      grid-template-columns: repeat(5, 1fr);
     }
 
     .action-row {
