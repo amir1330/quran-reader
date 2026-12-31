@@ -565,6 +565,8 @@
         .catch(() => {});
     }
 
+    let lastKeyNavAt = 0;
+
     const onKeydown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const inInput =
@@ -689,7 +691,43 @@
     };
   });
 
+  // Coalesce heavy SVG page swaps during rapid key-spam:
+  // - Single taps render immediately (0ms latency).
+  // - Rapid taps (<140ms apart) update reader.page + topbar on every press, and skip intermediate SVGs
+  //   so tapping 5x fast jumps straight to the 5th page with zero backlog.
+  let displayPage = $state(1);
+  let lastPageChangeAt = 0;
+  let displayPageTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    const target = reader.page;
+    const now = performance.now();
+    const rapid = lastPageChangeAt > 0 && now - lastPageChangeAt < 140;
+    lastPageChangeAt = now;
+
+    if (displayPageTimer) {
+      clearTimeout(displayPageTimer);
+      displayPageTimer = null;
+    }
+
+    if (!rapid) {
+      displayPage = target;
+    } else {
+      displayPageTimer = setTimeout(() => {
+        displayPageTimer = null;
+        displayPage = reader.page;
+      }, 55);
+    }
+  });
+
   const visiblePages = $derived(() => reader.getSpreadFor(isSpread));
+
+  const renderedPages = $derived(() => {
+    if (!isSpread) return { right: displayPage, left: null as number | null };
+    const right = displayPage % 2 === 1 ? displayPage : displayPage - 1;
+    const left = right + 1 <= 604 ? right + 1 : null;
+    return { right, left };
+  });
 
   const headerInfo = $derived(() => {
     if (!meta || !pages) return { title: 'Мусхаф', sub: '' };
@@ -866,9 +904,9 @@
             class:gesturing={isGesturing}
             class:smooth={smoothTransform}
           >
-            {#if isSpread && visiblePages().left}
-              {@const rPage = visiblePages().right}
-              {@const lPage = visiblePages().left!}
+            {#if isSpread && renderedPages().left}
+              {@const rPage = renderedPages().right}
+              {@const lPage = renderedPages().left!}
               <div class="spread">
                 <div class="page-slot">
                   <MushafPage
@@ -890,7 +928,7 @@
                 </div>
               </div>
             {:else}
-              {@const curPage = visiblePages().right}
+              {@const curPage = renderedPages().right}
               <div class="single-wrap">
                 <div bind:this={carouselEl} class="single-carousel">
                   <!-- Left slot (RTL next page: curPage + 1) -->

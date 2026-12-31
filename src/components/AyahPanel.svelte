@@ -30,6 +30,8 @@
   let v2CodesMap = $state.raw<Record<string, [number, string]> | null>(null);
   let loading = $state(false);
   let copied = $state(false);
+  let copyBurstKey = $state(0);
+  let favBurstKey = $state(0);
   let bodyEl = $state<HTMLDivElement | null>(null);
   let carouselEl = $state<HTMLDivElement | null>(null);
   let panelEl = $state<HTMLDivElement | null>(null);
@@ -56,10 +58,13 @@
 
   $effect(() => {
     const _key = displayAyah ? `${displayAyah.s}:${displayAyah.a}` : '';
-    if (_key && bodyEl) {
-      bodyEl.scrollTop = 0;
-      const slots = bodyEl.querySelectorAll<HTMLElement>('.ayah-slot');
-      for (const s of slots) s.scrollTop = 0;
+    if (_key) {
+      favBurstKey = 0;
+      if (bodyEl) {
+        bodyEl.scrollTop = 0;
+        const slots = bodyEl.querySelectorAll<HTMLElement>('.ayah-slot');
+        for (const s of slots) s.scrollTop = 0;
+      }
     }
   });
 
@@ -154,7 +159,7 @@
     try {
       await navigator.clipboard.writeText(parts.join('\n\n'));
       copied = true;
-      reader.showToast('Аят скопирован');
+      copyBurstKey += 1;
       setTimeout(() => (copied = false), 1400);
     } catch {
       reader.showToast('Не удалось скопировать');
@@ -362,28 +367,54 @@
         <div class="actions">
           <button
             type="button"
-            class="icon-btn"
+            class="icon-btn fav-btn"
             class:fav-active={isFav}
             tabindex={isOpen ? 0 : -1}
-            onclick={() => reader.toggleFavorite(verseKey)}
+            onclick={() => {
+              const adding = !isFav;
+              reader.toggleFavorite(verseKey);
+              if (adding) favBurstKey += 1;
+            }}
             use:tooltip={{
               text: isFav ? 'Убрать из избранного' : 'В избранное',
               side: 'top',
             }}
             aria-label={isFav ? 'Убрать из избранного' : 'Добавить в избранное'}
           >
-            <Icon name={isFav ? 'star-filled' : 'star'} size={16} />
+            {#key favBurstKey}
+              <span class="star-wrap" class:pop={favBurstKey > 0 && isFav}>
+                <Icon name={isFav ? 'star-filled' : 'star'} size={16} />
+              </span>
+              {#if favBurstKey > 0 && isFav}
+                <span class="sparks" aria-hidden="true">
+                  <i style="--a: 0deg"></i>
+                  <i style="--a: 60deg"></i>
+                  <i style="--a: 120deg"></i>
+                  <i style="--a: 180deg"></i>
+                  <i style="--a: 240deg"></i>
+                  <i style="--a: 300deg"></i>
+                </span>
+              {/if}
+            {/key}
           </button>
 
           <button
             type="button"
-            class="icon-btn"
+            class="icon-btn copy-btn"
+            class:copy-active={copied}
             tabindex={isOpen ? 0 : -1}
             onclick={copyAyah}
             use:tooltip={{ text: copied ? 'Скопировано' : 'Копировать', side: 'top' }}
             aria-label="Копировать аят"
           >
-            <Icon name={copied ? 'check' : 'copy'} size={16} />
+            {#key copyBurstKey}
+              <span class="copy-wrap" class:pop={copied}>
+                <Icon name={copied ? 'check' : 'copy'} size={16} />
+              </span>
+              {#if copied}
+                <span class="copy-ring" aria-hidden="true"></span>
+              {/if}
+            {/key}
           </button>
 
           <button
@@ -569,8 +600,95 @@
     color: var(--text);
   }
 
-  .icon-btn.fav-active {
+  .icon-btn.fav-active,
+  .icon-btn.copy-active {
     color: var(--accent);
+  }
+
+  .fav-btn,
+  .copy-btn {
+    position: relative;
+    overflow: visible;
+  }
+
+  .star-wrap,
+  .copy-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .star-wrap.pop,
+  .copy-wrap.pop {
+    animation: star-pop 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .copy-ring {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 18px;
+    height: 18px;
+    margin: -9px 0 0 -9px;
+    border-radius: 50%;
+    border: 1.5px solid var(--accent);
+    pointer-events: none;
+    animation: copy-ring-pulse 360ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  @keyframes copy-ring-pulse {
+    0% {
+      opacity: 0.85;
+      transform: scale(0.65);
+    }
+    100% {
+      opacity: 0;
+      transform: scale(1.75);
+    }
+  }
+
+  @keyframes star-pop {
+    0% {
+      transform: scale(0.72);
+      opacity: 0.7;
+    }
+    45% {
+      transform: scale(1.24);
+      opacity: 1;
+    }
+    100% {
+      transform: scale(1);
+      opacity: 1;
+    }
+  }
+
+  .sparks {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .sparks i {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 3px;
+    height: 3px;
+    margin: -1.5px 0 0 -1.5px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: spark-burst 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  @keyframes spark-burst {
+    0% {
+      opacity: 0.95;
+      transform: rotate(var(--a)) translateY(-6px) scale(1);
+    }
+    100% {
+      opacity: 0;
+      transform: rotate(var(--a)) translateY(-16px) scale(0.15);
+    }
   }
 
   .panel-body {

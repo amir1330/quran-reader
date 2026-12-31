@@ -299,10 +299,8 @@ class ReaderStore {
   toggleFavorite(verseKey: string): void {
     if (this.favorites.includes(verseKey)) {
       this.favorites = this.favorites.filter((k) => k !== verseKey);
-      this.showToast('Убрано из избранного');
     } else {
       this.favorites = [verseKey, ...this.favorites];
-      this.showToast('Добавлено в избранное');
     }
     this.scheduleSave();
   }

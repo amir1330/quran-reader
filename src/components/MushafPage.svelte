@@ -337,7 +337,6 @@
     const hovered = reader.hoveredAyahKey;
     const selected = reader.selectedAyahKey;
     const active = reader.activeAyah ? `${reader.activeAyah.s}:${reader.activeAyah.a}` : null;
-    const favs = [...reader.favorites];
 
     if (!host || !_markup) return;
 
@@ -351,7 +350,6 @@
         g.classList.toggle('is-hovered', hovered === key);
         g.classList.toggle('is-selected', selected === key);
         g.classList.toggle('is-active', active === key);
-        g.classList.toggle('is-fav', favs.includes(key));
       }
     };
 
@@ -670,10 +668,6 @@
 
   .svg-host :global(g.ayah-hl.is-active path) {
     fill-opacity: 0.22;
-  }
-
-  .svg-host :global(g.ayah-hl.is-fav:not(.is-hovered):not(.is-selected):not(.is-active) path) {
-    fill-opacity: 0.07;
   }
 
   .page-folio {

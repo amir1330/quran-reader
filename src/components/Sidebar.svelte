@@ -276,6 +276,7 @@
     {:else if reader.sidebarTab === 'juzs'}
       {#each filteredJuzs() as j (j.id)}
         {@const active = j.id === currentJuzId}
+        {@const surah = meta.surahs[j.surahId - 1]}
         <button
           type="button"
           class="row"
@@ -286,14 +287,15 @@
           <span class="num-pill" class:active>{j.id}</span>
           <span class="row-main">
             <span class="row-title">Джуз {j.id}</span>
-            <span class="row-sub">{j.surahNameRu} · {j.firstVerseKey}</span>
+            <span class="row-sub">{surah?.meaningRu || j.surahNameRu} · {j.firstVerseKey}</span>
           </span>
-          <span class="row-meta">с. {j.startPage}</span>
+          <span class="surah-ar" dir="rtl" lang="ar">{SURAH_AR_HARAKAT[j.surahId - 1] ?? surah?.nameAr ?? ''}</span>
         </button>
       {/each}
     {:else if reader.sidebarTab === 'hizbs'}
       {#each filteredHizbs() as h (h.id)}
         {@const active = h.id === currentHizbId}
+        {@const surah = meta.surahs[h.surahId - 1]}
         <button
           type="button"
           class="row"
@@ -304,9 +306,9 @@
           <span class="num-pill" class:active>{h.id}</span>
           <span class="row-main">
             <span class="row-title">Хизб {h.id}</span>
-            <span class="row-sub">Джуз {h.juz} · {h.surahNameRu}</span>
+            <span class="row-sub">Джуз {h.juz} · {surah?.meaningRu || h.surahNameRu}</span>
           </span>
-          <span class="row-meta">с. {h.startPage}</span>
+          <span class="surah-ar" dir="rtl" lang="ar">{SURAH_AR_HARAKAT[h.surahId - 1] ?? surah?.nameAr ?? ''}</span>
         </button>
       {/each}
     {:else}
@@ -322,16 +324,17 @@
             class="row"
             tabindex={reader.sidebarOpen ? 0 : -1}
             onclick={() => {
-              jumpToPage(fav.page);
+              reader.sidebarOpen = false;
+              reader.goToPage(fav.page);
               reader.openAyah({ s: fav.s, a: fav.a, text: fav.text, page: fav.page });
             }}
           >
             <span class="num-pill active">★</span>
             <span class="row-main">
-              <span class="row-title">{fav.surah.nameRu} {fav.key}</span>
-              <span class="row-sub">Страница {fav.page}</span>
+              <span class="row-title">{fav.surah.meaningRu || fav.surah.nameRu}</span>
+              <span class="row-sub">Аят {fav.a}</span>
             </span>
-            <span class="row-meta">с. {fav.page}</span>
+            <span class="surah-ar" dir="rtl" lang="ar">{SURAH_AR_HARAKAT[fav.s - 1] ?? fav.surah.nameAr}</span>
           </button>
         {/each}
       {/if}
