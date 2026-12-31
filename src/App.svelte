@@ -765,20 +765,6 @@
       <div class="topbar-right">
         <button
           type="button"
-          class="chrome-btn search-btn-mobile-only"
-          onclick={() => {
-            reader.settingsOpen = false;
-            reader.sidebarOpen = false;
-            reader.paletteOpen = true;
-          }}
-          use:tooltip={{ text: 'Поиск и переход', shortcut: 'Ctrl+K', side: 'bottom' }}
-          aria-label="Поиск"
-        >
-          <Icon name="search" size={16} />
-        </button>
-
-        <button
-          type="button"
           class="chrome-btn"
           class:active={reader.settingsOpen}
           data-settings-root
@@ -1031,11 +1017,6 @@
     display: flex;
     align-items: center;
     gap: 4px;
-  }
-
-  /* On desktop, Search is keyboard-only (Ctrl+K); on mobile, keep the Search icon button */
-  .chrome-btn.search-btn-mobile-only {
-    display: none;
   }
 
   .chrome-btn {
@@ -1336,10 +1317,6 @@
     .topbar {
       height: 52px;
       padding: 0 8px;
-    }
-
-    .chrome-btn.search-btn-mobile-only {
-      display: inline-flex;
     }
 
     .topbar-left {

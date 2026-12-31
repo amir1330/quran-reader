@@ -1,6 +1,13 @@
 <script lang="ts">
-  import { findVerseText } from '../lib/data';
+  import { findVerseText, loadRussianTranslation, loadTafsirSaadi } from '../lib/data';
+  import {
+    buildQuranSearchIndexAsync,
+    searchQuran,
+    type QuranSearchIndex,
+    type SearchResultItem,
+  } from '../lib/search-index';
   import { reader } from '../lib/state.svelte';
+  import { SURAH_AR_HARAKAT } from '../lib/surah-ar';
   import type { MetaData, PageVerse, SidebarTab } from '../lib/types';
   import Icon from './Icon.svelte';
 
@@ -12,6 +19,70 @@
   let { meta, pages }: Props = $props();
   let filter = $state('');
   let listEl = $state<HTMLDivElement | null>(null);
+  let searchIndex = $state.raw<QuranSearchIndex | null>(null);
+  let indexLoading = $state(false);
+  let indexStarted = false;
+
+  function ensureSearchIndex() {
+    if (indexStarted) return;
+    indexStarted = true;
+    indexLoading = true;
+    Promise.all([
+      loadRussianTranslation().catch(() => null),
+      loadTafsirSaadi().catch(() => null),
+    ]).then(([tr, tafsir]) => {
+      buildQuranSearchIndexAsync(pages, tr, tafsir, (ready) => {
+        searchIndex = ready;
+        indexLoading = false;
+      });
+    });
+  }
+
+  const hasQuery = $derived(filter.trim().length > 0);
+
+  const searchResults = $derived<SearchResultItem[]>(
+    hasQuery && searchIndex ? searchQuran(filter, meta, searchIndex) : []
+  );
+
+  function chooseSearchResult(item: SearchResultItem) {
+    filter = '';
+    reader.sidebarOpen = false;
+    reader.goToPage(item.page);
+    reader.selectedAyahKey = null;
+    if (item.ayah) {
+      reader.openAyah({
+        s: item.ayah.s,
+        a: item.ayah.a,
+        text: item.ayah.text,
+        page: item.page,
+      });
+    }
+  }
+
+  interface TextPart {
+    text: string;
+    match: boolean;
+  }
+
+  function splitHighlight(text: string, terms?: string[]): TextPart[] {
+    if (!text || !terms || terms.length === 0) return [{ text, match: false }];
+    const cleanTerms = Array.from(
+      new Set(terms.map((t) => t.trim().toLowerCase().replace(/ё/g, 'е')).filter((t) => t.length >= 2))
+    ).sort((a, b) => b.length - a.length);
+    if (cleanTerms.length === 0) return [{ text, match: false }];
+    const escaped = cleanTerms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/е/g, '[её]'));
+    const re = new RegExp(`(${escaped.join('|')})`, 'gi');
+    const parts: TextPart[] = [];
+    let last = 0;
+    for (const m of text.matchAll(re)) {
+      const idx = m.index ?? 0;
+      if (idx > last) parts.push({ text: text.slice(last, idx), match: false });
+      parts.push({ text: m[0], match: true });
+      last = idx + m[0].length;
+    }
+    if (last < text.length) parts.push({ text: text.slice(last), match: false });
+    return parts.length > 0 ? parts : [{ text, match: false }];
+  }
 
   $effect(() => {
     if (reader.sidebarOpen && listEl) {
@@ -96,10 +167,12 @@
     <input
       type="text"
       class="search-input"
-      placeholder="Фильтр суры, джуза, аята..."
+      placeholder="Поиск суры, аята 2:255, перевода..."
       bind:value={filter}
+      onfocus={ensureSearchIndex}
+      oninput={ensureSearchIndex}
       tabindex={reader.sidebarOpen ? 0 : -1}
-      aria-label="Фильтр списка"
+      aria-label="Поиск по Корану"
     />
     {#if filter}
       <button
@@ -113,24 +186,69 @@
     {/if}
   </div>
 
-  <nav class="tabs" role="tablist">
-    {#each tabs as tab (tab.id)}
-      <button
-        type="button"
-        role="tab"
-        class="tab-btn"
-        class:active={reader.sidebarTab === tab.id}
-        aria-selected={reader.sidebarTab === tab.id}
-        tabindex={reader.sidebarOpen ? 0 : -1}
-        onclick={() => (reader.sidebarTab = tab.id)}
-      >
-        {tab.label}
-      </button>
-    {/each}
-  </nav>
+  {#if !hasQuery}
+    <nav class="tabs" role="tablist">
+      {#each tabs as tab (tab.id)}
+        <button
+          type="button"
+          role="tab"
+          class="tab-btn"
+          class:active={reader.sidebarTab === tab.id}
+          aria-selected={reader.sidebarTab === tab.id}
+          tabindex={reader.sidebarOpen ? 0 : -1}
+          onclick={() => (reader.sidebarTab = tab.id)}
+        >
+          {tab.label}
+        </button>
+      {/each}
+    </nav>
+  {/if}
 
   <div bind:this={listEl} class="list-scroll">
-    {#if reader.sidebarTab === 'surahs'}
+    {#if hasQuery}
+      {#if indexLoading && !searchIndex}
+        <div class="empty-state">
+          <div class="empty-sub">Подготовка поиска…</div>
+        </div>
+      {:else if searchResults.length === 0}
+        <div class="empty-state">
+          <div class="empty-title">Ничего не найдено</div>
+          <div class="empty-sub">Попробуйте аят (2:255), суру, арабский или русский текст</div>
+        </div>
+      {:else}
+        {#each searchResults as item (item.id)}
+          <button
+            type="button"
+            class="row search-row"
+            tabindex={reader.sidebarOpen ? 0 : -1}
+            onclick={() => chooseSearchResult(item)}
+          >
+            <span class="row-main">
+              <span class="search-head">
+                <span class="row-title">{item.title}</span>
+                {#if item.badge}
+                  <span class="search-badge">{item.badge}</span>
+                {/if}
+              </span>
+              {#if item.arabicSnippet}
+                <span class="search-arabic" dir="rtl" lang="ar">{item.arabicSnippet}</span>
+              {/if}
+              {#if item.subtitle}
+                <span class="row-sub">
+                  {#each splitHighlight(item.subtitle, item.highlightTerms) as part}
+                    {#if part.match}
+                      <mark class="hl">{part.text}</mark>
+                    {:else}
+                      {part.text}
+                    {/if}
+                  {/each}
+                </span>
+              {/if}
+            </span>
+          </button>
+        {/each}
+      {/if}
+    {:else if reader.sidebarTab === 'surahs'}
       {#if filteredSurahs().length === 0}
         <div class="empty-state">
           <div class="empty-title">Ничего не найдено</div>
@@ -148,10 +266,10 @@
           >
             <span class="num-pill" class:active>{s.id}</span>
             <span class="row-main">
-              <span class="row-title">{s.nameRu}</span>
+              <span class="row-title">{s.meaningRu || s.nameRu}</span>
               <span class="row-sub">{s.versesCount} аятов</span>
             </span>
-            <span class="row-meta">с. {s.pages[0]}</span>
+            <span class="surah-ar" dir="rtl" lang="ar">{SURAH_AR_HARAKAT[s.id - 1] ?? s.nameAr}</span>
           </button>
         {/each}
       {/if}
@@ -398,10 +516,56 @@
     margin-top: 1px;
   }
 
+  .surah-ar {
+    flex: 0 0 auto;
+    font-family: var(--font-ar);
+    font-size: 18px;
+    line-height: 1.4;
+    color: var(--text);
+  }
+
   .row-meta {
     flex: 0 0 auto;
-    font-size: 11.5px;
+    font-size: 11px;
     color: var(--text-2);
+  }
+
+  .search-row {
+    align-items: flex-start;
+    padding: 9px 10px;
+  }
+
+  .search-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .search-badge {
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--accent);
+    background: var(--accent-bg);
+    padding: 1px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .search-arabic {
+    font-family: var(--font-ar);
+    font-size: 16px;
+    line-height: 1.7;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .hl {
+    background: var(--accent-bg);
+    color: var(--accent);
+    border-radius: 3px;
+    padding: 0 2px;
   }
 
   .empty-state {
@@ -420,43 +584,5 @@
     color: var(--text-2);
     margin-top: 6px;
     line-height: 1.45;
-  }
-
-  .sidebar-foot {
-    flex: 0 0 auto;
-    padding: 9px 14px;
-    border-top: 1px solid var(--edge);
-    font-size: 12px;
-    color: var(--text-2);
-  }
-
-  .page-foot-btn {
-    padding: 4px 8px;
-    margin: -4px -8px;
-    border-radius: 6px;
-    color: var(--text-2);
-    transition: background-color 110ms var(--ease-out), color 110ms var(--ease-out);
-  }
-
-  .page-foot-btn:hover {
-    background: var(--hover);
-    color: var(--text);
-  }
-
-  .page-jump-form {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .page-jump-form input {
-    width: 56px;
-    height: 24px;
-    padding: 0 6px;
-    border-radius: 6px;
-    border: 1px solid var(--accent);
-    background: var(--canvas);
-    color: var(--text);
-    font-size: 12px;
   }
 </style>
