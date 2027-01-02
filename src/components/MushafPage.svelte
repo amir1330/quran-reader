@@ -1,41 +1,179 @@
 <script lang="ts">
-  import { tick } from 'svelte';
-  import { toArabicIndic } from '../lib/data';
+  import { audioPlayer } from '../lib/audio.svelte';
   import {
-    getCachedPageSvg,
-    getCachedSurahHeaderInner,
-    loadPageSvg,
-    loadSurahHeaderInner,
-    preloadNeighborSvgs,
-  } from '../lib/mushaf-svg';
+    getCachedPageOverlay,
+    loadPageOverlay,
+    toArabicIndic,
+    type MushafPageOverlay,
+  } from '../lib/data';
   import { reader } from '../lib/state.svelte';
+  import { preloadTajweedFont } from '../lib/tajweed-font';
   import type { PageVerse, Surah } from '../lib/types';
 
   interface Props {
     pageNumber: number;
     verses: PageVerse[];
     nextPageFirstVerse?: PageVerse | null;
+    allPages?: PageVerse[][];
     surahs: Surah[];
     side: 'right' | 'left' | 'single';
   }
 
-  let { pageNumber, verses, nextPageFirstVerse = null, surahs, side }: Props = $props();
+  let { pageNumber, verses, surahs, side }: Props = $props();
 
-  let svgMarkup = $state<string>('');
-  let surahHeaderInner = $state<string>(getCachedSurahHeaderInner() ?? '');
-  let hostEl = $state<HTMLDivElement | null>(null);
+  const OPENING_VIEWBOX = '-23.77 -90.14 286.53 407.55';
+  const STANDARD_VIEWBOX = '0 0 345 550';
+
+  let canvasEl = $state<HTMLCanvasElement | null>(null);
 
   const isOpeningPage = $derived(pageNumber === 1 || pageNumber === 2);
 
-  $effect(() => {
-    if (!surahHeaderInner) {
-      loadSurahHeaderInner()
-        .then((inner) => {
-          if (inner) surahHeaderInner = inner;
-        })
-        .catch(() => {});
-    }
+  // Resolve current theme ink color reactively whenever theme or DMS/Material You palette changes
+  const inkColor = $derived.by(() => {
+    const _theme = reader.resolvedTheme;
+    const _dms = reader.dmsTheme;
+    const _useDms = reader.useDmsColors;
+    if (typeof document === 'undefined') return '#1b1a17';
+    return (
+      getComputedStyle(document.documentElement).getPropertyValue('--mushaf-ink').trim() ||
+      (_theme === 'dark' ? '#e8e4dc' : '#1b1a17')
+    );
   });
+
+  // Tight 6-page pre-decoded WebP LRU cache (~46 MiB max RGBA instead of ~140 MiB!)
+  // with explicit src="" eviction so WebKitGTK frees unused GPU/RGBA backing buffers immediately.
+  const MAX_DECODED_WEBP = 6;
+  const decodedWebpCache = new Map<number, HTMLImageElement>();
+  const inflightWebp = new Map<number, Promise<HTMLImageElement | null>>();
+  let lastWarmedPage = 1;
+  let warmDir: 1 | -1 = 1;
+
+  function ensureWebpDecoded(p: number): Promise<HTMLImageElement | null> {
+    if (p < 1 || p > 604 || typeof Image === 'undefined') return Promise.resolve(null);
+    const hit = decodedWebpCache.get(p);
+    if (hit) {
+      decodedWebpCache.delete(p);
+      decodedWebpCache.set(p, hit);
+      return Promise.resolve(hit);
+    }
+    const existing = inflightWebp.get(p);
+    if (existing) return existing;
+
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = `/mushaf-webp/${String(p).padStart(3, '0')}.webp`;
+    const prom = (
+      typeof img.decode === 'function'
+        ? img.decode().then(() => img).catch(() => null)
+        : new Promise<HTMLImageElement | null>((resolve) => {
+            img.onload = () => resolve(img);
+            img.onerror = () => resolve(null);
+          })
+    ).then((loaded) => {
+      inflightWebp.delete(p);
+      if (loaded) {
+        decodedWebpCache.set(p, loaded);
+        while (decodedWebpCache.size > MAX_DECODED_WEBP) {
+          const oldest = decodedWebpCache.keys().next().value;
+          if (oldest === undefined) break;
+          const oldImg = decodedWebpCache.get(oldest);
+          decodedWebpCache.delete(oldest);
+          if (oldImg) oldImg.src = '';
+        }
+      }
+      return loaded;
+    });
+
+    inflightWebp.set(p, prom);
+    return prom;
+  }
+
+  function blitTintedWebp(img: HTMLImageElement, color: string) {
+    const canvas = canvasEl;
+    if (!canvas || !img.naturalWidth || !img.naturalHeight) return;
+    if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.globalCompositeOperation = 'copy';
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    ctx.globalCompositeOperation = 'source-in';
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  // Keep the previously decoded page in the single <canvas> until the new WebP is decoded,
+  // then atomically blit + tint in one frame -> physically impossible to flash white!
+  let committedPage = $state(pageNumber);
+
+  $effect(() => {
+    const p = pageNumber;
+    const color = inkColor;
+    const _canvas = canvasEl;
+    if (!_canvas) return;
+
+    if (p !== lastWarmedPage) {
+      warmDir = p > lastWarmedPage ? 1 : -1;
+      lastWarmedPage = p;
+    }
+
+    let cancelled = false;
+    const cached = decodedWebpCache.get(p);
+    if (cached) {
+      committedPage = p;
+      blitTintedWebp(cached, color);
+    } else {
+      ensureWebpDecoded(p).then((img) => {
+        if (!cancelled && img) {
+          committedPage = p;
+          blitTintedWebp(img, color);
+        }
+      });
+    }
+
+    // Pre-decode +2 ahead in travel direction and -1 behind (keeps WebP RAM < 46 MiB!)
+    void ensureWebpDecoded(p + warmDir);
+    void ensureWebpDecoded(p + warmDir * 2);
+    void ensureWebpDecoded(p - warmDir);
+
+    // Pre-warm QCF4 Tajweed font after 350ms idle for instant AyahPanel open
+    const timer = setTimeout(() => {
+      preloadTajweedFont(p);
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  });
+
+  const shownIsOpening = $derived(committedPage === 1 || committedPage === 2);
+  const viewBox = $derived(shownIsOpening ? OPENING_VIEWBOX : STANDARD_VIEWBOX);
+
+  // Lazy per-Juz overlay (~60KB per Juz instead of monolithic 2.1MB JSON on startup!)
+  let loadedOverlay = $state<{ page: number; data: MushafPageOverlay | null }>({ page: 0, data: null });
+
+  $effect(() => {
+    const p = committedPage;
+    const hit = getCachedPageOverlay(p);
+    if (hit) {
+      loadedOverlay = { page: p, data: hit };
+      return;
+    }
+    let cancelled = false;
+    loadPageOverlay(p).then((data) => {
+      if (!cancelled) loadedOverlay = { page: p, data };
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  const overlay = $derived(
+    getCachedPageOverlay(committedPage) ?? (loadedOverlay.page === committedPage ? loadedOverlay.data : null)
+  );
 
   const pageSurahs = $derived(() => {
     const seen = new Set<number>();
@@ -60,308 +198,10 @@
     return map;
   });
 
-  $effect(() => {
-    const p = pageNumber;
-    const cached = getCachedPageSvg(p);
-    if (cached !== null) {
-      svgMarkup = cached;
-    } else {
-      loadPageSvg(p)
-        .then((markup) => {
-          if (pageNumber === p) svgMarkup = markup;
-        })
-        .catch(() => {});
-    }
-    preloadNeighborSvgs(p);
-  });
-
-  /**
-   * 1:1 1441H King Fahd Medina Mushaf Surah Header ornament (official KFGQPC arabesque linework,
-   * matching pages 1–2 identically). Uses a single <defs> definition per page + <use> stamps.
-   */
-  function buildSurahHeadersSvg(bannerYs: number[], page: number, inner: string): string {
-    if (bannerYs.length === 0 || !inner) return '';
-    const sx = (341 / 894.8045).toFixed(5);
-    const sy = (34 / 100).toFixed(5);
-    const id = `mushaf-surah-hdr-${page}`;
-    const uses = bannerYs
-      .map(
-        (y) =>
-          `<use href="#${id}" transform="translate(2 ${(y - 1.5).toFixed(2)}) scale(${sx} ${sy})" class="surah-hdr-ornament"/>`
-      )
-      .join('');
-    return `<defs><g id="${id}">${inner}</g></defs><g class="mushaf-surah-cartouche" aria-hidden="true">${uses}</g>`;
-  }
-
-  /**
-   * Identical, symmetric viewBox alignment for BOTH pages 1 & 2 (Al-Fatiha & Al-Baqarah)
-   * onto the symmetric closed-border KFGQPC 1441H opening frame (/mushaf-svg/opening-frame-1.svg),
-   * keeping single-page and spread views 100% symmetric and calligraphy full-size.
-   */
-  const OPENING_VIEWBOX = '-23.77 -90.14 286.53 407.55';
-
-  /**
-   * Rounds every corner (both convex outer corners AND concave inner step corners)
-   * of each subpath (M ... Z) independently so:
-   * - Connected multi-line ayahs form ONE fluid shape with smooth rounded outer & inner step fillets.
-   * - Disjoint multi-line ayahs (multiple M...Z subpaths, e.g. 107:4) stay cleanly separated with zero diagonals.
-   */
-  function roundSingleSubpath(sub: string, radius = 7): string {
-    const rawPts: [number, number][] = [];
-    const coordRe = /[ML]\s*([-0-9.]+)\s+([-0-9.]+)/g;
-    let cm: RegExpExecArray | null;
-    while ((cm = coordRe.exec(sub)) !== null) {
-      const x = Number(cm[1]);
-      const y = Number(cm[2]);
-      const prev = rawPts[rawPts.length - 1];
-      if (!prev || Math.hypot(x - prev[0], y - prev[1]) > 0.8) {
-        rawPts.push([x, y]);
-      }
-    }
-    if (rawPts.length > 1) {
-      const first = rawPts[0];
-      const last = rawPts[rawPts.length - 1];
-      if (Math.hypot(first[0] - last[0], first[1] - last[1]) <= 0.8) {
-        rawPts.pop();
-      }
-    }
-    if (rawPts.length < 3) return '';
-
-    // Remove nearly-collinear redundant vertices so fillets stay silky and never pinch
-    const pts: [number, number][] = [];
-    const nRaw = rawPts.length;
-    for (let i = 0; i < nRaw; i++) {
-      const p0 = rawPts[(i - 1 + nRaw) % nRaw];
-      const p1 = rawPts[i];
-      const p2 = rawPts[(i + 1) % nRaw];
-      const v1x = p1[0] - p0[0];
-      const v1y = p1[1] - p0[1];
-      const v2x = p2[0] - p1[0];
-      const v2y = p2[1] - p1[1];
-      const l1 = Math.hypot(v1x, v1y);
-      const l2 = Math.hypot(v2x, v2y);
-      if (l1 < 0.5 || l2 < 0.5) continue;
-      const cross = Math.abs(v1x * v2y - v1y * v2x) / (l1 * l2);
-      if (cross > 0.05) pts.push(p1);
-    }
-    if (pts.length < 3) return '';
-
-    const n = pts.length;
-    const segs: string[] = [];
-    for (let i = 0; i < n; i++) {
-      const prev = pts[(i - 1 + n) % n];
-      const cur = pts[i];
-      const next = pts[(i + 1) % n];
-      const d1 = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
-      const d2 = Math.hypot(next[0] - cur[0], next[1] - cur[1]);
-      const r = Math.min(radius, d1 * 0.42, d2 * 0.42);
-      const ax = cur[0] - ((cur[0] - prev[0]) * r) / d1;
-      const ay = cur[1] - ((cur[1] - prev[1]) * r) / d1;
-      const bx = cur[0] + ((next[0] - cur[0]) * r) / d2;
-      const by = cur[1] + ((next[1] - cur[1]) * r) / d2;
-      if (i === 0) {
-        segs.push(`M ${ax.toFixed(2)} ${ay.toFixed(2)}`);
-      } else {
-        segs.push(`L ${ax.toFixed(2)} ${ay.toFixed(2)}`);
-      }
-      segs.push(`Q ${cur[0].toFixed(2)} ${cur[1].toFixed(2)} ${bx.toFixed(2)} ${by.toFixed(2)}`);
-    }
-    segs.push('Z');
-    return segs.join(' ');
-  }
-
-  function roundPolygonPath(d: string, surah: number, ayah: number, radius = 7): string {
-    const subpaths = d
-      .split(/[Zz]/)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-
-    // Check if all subpaths are simple 4-corner row rectangles (true for 99%+ of pages 3..604)
-    interface RowRect {
-      x0: number;
-      y0: number;
-      x1: number;
-      y1: number;
-    }
-    const rects: RowRect[] = [];
-    let allSimpleRects = subpaths.length > 1;
-
-    if (allSimpleRects) {
-      for (const sub of subpaths) {
-        const pts: [number, number][] = [];
-        const re = /[ML]\s*([-0-9.]+)\s+([-0-9.]+)/g;
-        let cm: RegExpExecArray | null;
-        while ((cm = re.exec(sub)) !== null) {
-          pts.push([Number(cm[1]), Number(cm[2])]);
-        }
-        if (pts.length < 4 || pts.length > 5) {
-          allSimpleRects = false;
-          break;
-        }
-        const xs = pts.map((p) => p[0]);
-        const ys = pts.map((p) => p[1]);
-        rects.push({
-          x0: Math.min(...xs),
-          y0: Math.min(...ys),
-          x1: Math.max(...xs),
-          y1: Math.max(...ys),
-        });
-      }
-    }
-
-    let finalSubpaths: string[] = [];
-
-    if (allSimpleRects && rects.length > 1) {
-      rects.sort((a, b) => a.y0 - b.y0);
-      // Group vertically-adjacent AND horizontally-overlapping rects into connected chains
-      const chains: RowRect[][] = [];
-      for (const r of rects) {
-        const lastChain = chains[chains.length - 1];
-        const prev = lastChain?.[lastChain.length - 1];
-        const touchesY = prev ? Math.abs(r.y0 - prev.y1) <= 6 : false;
-        const overlapX = prev ? Math.min(r.x1, prev.x1) - Math.max(r.x0, prev.x0) : 0;
-        if (lastChain && touchesY && overlapX > 10) {
-          lastChain.push(r);
-        } else {
-          chains.push([r]);
-        }
-      }
-
-      for (const chain of chains) {
-        if (chain.length === 1) {
-          const r = chain[0];
-          const rectD = `M ${r.x0} ${r.y0} L ${r.x1} ${r.y0} L ${r.x1} ${r.y1} L ${r.x0} ${r.y1}`;
-          const out = roundSingleSubpath(rectD, radius);
-          if (out) finalSubpaths.push(out);
-        } else {
-          // Trace clockwise outer perimeter of the connected multi-row union
-          const perim: [number, number][] = [];
-          perim.push([chain[0].x0, chain[0].y0]);
-          perim.push([chain[0].x1, chain[0].y0]);
-          for (let i = 0; i < chain.length - 1; i++) {
-            const yJoin = (chain[i].y1 + chain[i + 1].y0) / 2;
-            perim.push([chain[i].x1, yJoin]);
-            perim.push([chain[i + 1].x1, yJoin]);
-          }
-          const last = chain[chain.length - 1];
-          perim.push([last.x1, last.y1]);
-          perim.push([last.x0, last.y1]);
-          for (let i = chain.length - 1; i > 0; i--) {
-            const yJoin = (chain[i - 1].y1 + chain[i].y0) / 2;
-            perim.push([chain[i].x0, yJoin]);
-            perim.push([chain[i - 1].x0, yJoin]);
-          }
-          const unionD =
-            'M ' + perim.map((p) => `${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join(' L ');
-          const out = roundSingleSubpath(unionD, radius);
-          if (out) finalSubpaths.push(out);
-        }
-      }
-    } else {
-      finalSubpaths = subpaths
-        .map((sub) => roundSingleSubpath(sub, radius))
-        .filter((s) => s.length > 0);
-    }
-
-    if (finalSubpaths.length === 0) return '';
-    return `<g class="ayah-hl" surah="${surah}" ayah="${ayah}" aria-hidden="true"><path d="${finalSubpaths.join(' ')}"/></g>`;
-  }
-
-  function enhancePageSvg(
-    raw: string,
-    page: number,
-    nextFirst: PageVerse | null,
-    hdrInner: string
-  ): string {
-    if (!raw) return raw;
-
-    const bannerYs: number[] = [];
-    const pillGroups: string[] = [];
-    let maxBottom = 0;
-
-    const polyRe =
-      /<path\b[^>]*class="ayahPolygon"[^>]*ayah="(\d+)"[^>]*surah="(\d+)"[^>]*d="([^"]+)"/g;
-    let m: RegExpExecArray | null;
-    while ((m = polyRe.exec(raw)) !== null) {
-      const a = Number(m[1]);
-      const s = Number(m[2]);
-      const d = m[3];
-
-      const pills = roundPolygonPath(d, s, a, 7);
-      if (pills) pillGroups.push(pills);
-
-      if (page > 2) {
-        let minY = Infinity;
-        let maxY = -Infinity;
-        const coordRe = /[ML]\s*[-0-9.]+\s+([-0-9.]+)/g;
-        let cm: RegExpExecArray | null;
-        while ((cm = coordRe.exec(d)) !== null) {
-          const yv = Number(cm[1]);
-          if (yv < minY) minY = yv;
-          if (yv > maxY) maxY = yv;
-        }
-        if (maxY > maxBottom) maxBottom = maxY;
-        if (a === 1 && s > 1 && Number.isFinite(minY)) {
-          if (s === 9) {
-            if (minY >= 28) bannerYs.push(Math.max(1, minY - 31.5));
-          } else {
-            if (minY >= 60) bannerYs.push(Math.max(1, minY - 65.5));
-          }
-        }
-      }
-    }
-
-    if (page > 2 && nextFirst && nextFirst.a === 1 && nextFirst.s !== 9 && maxBottom <= 516) {
-      bannerYs.push(516);
-    }
-
-    const banners = page <= 2 ? '' : buildSurahHeadersSvg(bannerYs, page, hdrInner);
-    const highlights = pillGroups.length > 0 ? `<g class="ayah-hl-layer">${pillGroups.join('')}</g>` : '';
-    const prefix = `${banners}${highlights}`;
-    let out = raw;
-    if (page <= 2) {
-      out = out.replace(/viewBox="[^"]*"/i, `viewBox="${OPENING_VIEWBOX}"`);
-    }
-    if (!prefix) return out;
-    // Insert banners AND rounded highlight pills BEFORE calligraphy so ink stays 100% crisp on top!
-    return out.replace(/(<svg\b[^>]*>)/i, `$1${prefix}`);
-  }
-
-  const renderedSvg = $derived(
-    enhancePageSvg(svgMarkup, pageNumber, nextPageFirstVerse, surahHeaderInner)
+  const activeAyahKey = $derived(
+    reader.activeAyah ? `${reader.activeAyah.s}:${reader.activeAyah.a}` : null
   );
-
-  $effect(() => {
-    const host = hostEl;
-    const _markup = renderedSvg;
-    const hovered = reader.hoveredAyahKey;
-    const selected = reader.selectedAyahKey;
-    const active = reader.activeAyah ? `${reader.activeAyah.s}:${reader.activeAyah.a}` : null;
-
-    if (!host || !_markup) return;
-
-    const applyClasses = () => {
-      const groups = host.querySelectorAll<SVGGElement>('g.ayah-hl');
-      for (const g of groups) {
-        const s = g.getAttribute('surah');
-        const a = g.getAttribute('ayah');
-        if (!s || !a) continue;
-        const key = `${s}:${a}`;
-        g.classList.toggle('is-hovered', hovered === key);
-        g.classList.toggle('is-selected', selected === key);
-        g.classList.toggle('is-active', active === key);
-      }
-    };
-
-    applyClasses();
-    let cancelled = false;
-    tick().then(() => {
-      if (!cancelled) applyClasses();
-    });
-    return () => {
-      cancelled = true;
-    };
-  });
+  const playingAyahKey = $derived(audioPlayer.currentKey);
 
   function findPolygon(target: EventTarget | null): SVGPathElement | null {
     if (!(target instanceof Element)) return null;
@@ -374,11 +214,14 @@
       if (reader.hoveredAyahKey) reader.hoveredAyahKey = null;
       return;
     }
-    const s = poly.getAttribute('surah');
-    const a = poly.getAttribute('ayah');
+    const s = poly.getAttribute('data-s');
+    const a = poly.getAttribute('data-a');
     if (s && a) {
       const key = `${s}:${a}`;
-      if (reader.hoveredAyahKey !== key) reader.hoveredAyahKey = key;
+      if (reader.hoveredAyahKey !== key) {
+        reader.hoveredAyahKey = key;
+        preloadTajweedFont(pageNumber);
+      }
     }
   }
 
@@ -389,8 +232,8 @@
   function onClick(e: MouseEvent) {
     const poly = findPolygon(e.target);
     if (!poly) return;
-    const s = Number(poly.getAttribute('surah'));
-    const a = Number(poly.getAttribute('ayah'));
+    const s = Number(poly.getAttribute('data-s'));
+    const a = Number(poly.getAttribute('data-a'));
     if (!s || !a) return;
     const text = verseTextMap().get(`${s}:${a}`) ?? '';
     reader.openAyah({ s, a, text, page: pageNumber });
@@ -405,49 +248,97 @@
   class:side-single={side === 'single'}
   aria-label={`Страница ${pageNumber}`}
 >
-  <!-- Realistic soft book-gutter shadow on the inner binding side -->
   {#if side === 'left' || side === 'right'}
-    <div class="gutter-shade" class:gutter-right={side === 'left'} class:gutter-left={side === 'right'} aria-hidden="true"></div>
+    <div
+      class="gutter-shade"
+      class:gutter-right={side === 'left'}
+      class:gutter-left={side === 'right'}
+      aria-hidden="true"
+    ></div>
   {/if}
 
-  <!-- Top running header (Medina Mushaf: top-right = Juz, top-left = all surahs on page with numbers) -->
-  {#if !isOpeningPage}
-    {@const surahList = pageSurahs()}
-    <header class="running-head" dir="rtl" aria-hidden="true">
-      <span class="head-juz">الجزء {toArabicIndic(primaryJuz)}</span>
-      <span class="head-surahs">
-        {#each surahList as s, idx (s.id)}
-          {#if idx > 0}<span class="head-sep">·</span>{/if}
-          <span class="head-surah-item">
-            {surahList.length === 1 ? `سُورَةُ ${s.nameAr}` : s.nameAr}
-            <span class="head-surah-num">{toArabicIndic(s.id)}</span>
-          </span>
-        {/each}
-      </span>
-    </header>
-  {/if}
-
-  <!-- Clean single-surface Mushaf SVG content (no stacked matryoshka borders) -->
-  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-  <div
-    bind:this={hostEl}
-    class="svg-host"
-    class:opening-host={isOpeningPage}
-    onpointermove={onPointerMove}
-    onpointerleave={onPointerLeave}
-    onclick={onClick}
-  >
-    {#if isOpeningPage}
-      <div
-        class="opening-frame-mask"
-        style="--frame-url: url('/mushaf-svg/opening-frame-1.svg?v=2')"
-        aria-hidden="true"
-      ></div>
+  <div class="page-column" class:opening-column={isOpeningPage}>
+    {#if !isOpeningPage}
+      {@const surahList = pageSurahs()}
+      <header class="running-head" dir="rtl" aria-hidden="true">
+        <span class="head-juz">الجزء {toArabicIndic(primaryJuz)}</span>
+        <span class="head-surahs">
+          {#each surahList as s, idx (s.id)}
+            {#if idx > 0}<span class="head-sep">·</span>{/if}
+            <span class="head-surah-item">
+              {surahList.length === 1 ? `سُورَةُ ${s.nameAr}` : s.nameAr}
+              <span class="head-surah-num">{toArabicIndic(s.id)}</span>
+            </span>
+          {/each}
+        </span>
+      </header>
     {/if}
-    {@html renderedSvg}
+
+    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+    <div
+      class="svg-host"
+      class:opening-host={isOpeningPage}
+      onpointermove={onPointerMove}
+      onpointerleave={onPointerLeave}
+      onclick={onClick}
+    >
+      <div class="page-stage" class:opening-stage={shownIsOpening}>
+        {#if shownIsOpening}
+          <div
+            class="opening-frame-mask"
+            style="--frame-url: url('/mushaf-svg/opening-frame-1.webp')"
+            aria-hidden="true"
+          ></div>
+        {:else if overlay && overlay[0].length > 0}
+          {#each overlay[0] as y, idx (idx)}
+            <div
+              class="surah-banner-mask"
+              style={`top:${((y / 550) * 100).toFixed(3)}%;height:${((34 / 550) * 100).toFixed(3)}%;--banner-url:url('/mushaf-svg/surah-header.webp')`}
+              aria-hidden="true"
+            ></div>
+          {/each}
+        {/if}
+
+        <!-- Layer 1: Exact 1:1 liquid-rounded ayah highlight pills behind ink -->
+        {#if overlay}
+          <svg
+            class="overlay-svg overlay-hl"
+            viewBox={viewBox}
+            preserveAspectRatio="xMidYMid meet"
+            aria-hidden="true"
+          >
+            {#each overlay[1] as [s, a, d], idx (`hl-${s}-${a}-${idx}`)}
+              {@const key = `${s}:${a}`}
+              <path
+                class="ayah-hl-path"
+                class:is-hovered={reader.hoveredAyahKey === key}
+                class:is-selected={reader.selectedAyahKey === key}
+                class:is-active={activeAyahKey === key || playingAyahKey === key}
+                {d}
+              />
+            {/each}
+          </svg>
+        {/if}
+
+        <!-- Layer 2: Single atomic <canvas> blitting pre-decoded 1:1 WebP tinted to --mushaf-ink (0ms swap, zero white flash) -->
+        <canvas bind:this={canvasEl} class="page-ink-canvas" aria-hidden="true"></canvas>
+
+        <!-- Layer 3: Exact 1:1 clickable ayah hit-polygons on top -->
+        {#if overlay}
+          <svg
+            class="overlay-svg overlay-hit"
+            viewBox={viewBox}
+            preserveAspectRatio="xMidYMid meet"
+          >
+            {#each overlay[2] as [s, a, d], idx (`hit-${s}-${a}-${idx}`)}
+              <path class="ayahPolygon" data-s={s} data-a={a} {d} />
+            {/each}
+          </svg>
+        {/if}
+      </div>
+    </div>
   </div>
 
-  <!-- Quiet Arabic page number -->
   <footer class="page-folio" aria-hidden="true">
     <span>{toArabicIndic(pageNumber)}</span>
   </footer>
@@ -464,37 +355,38 @@
     flex-direction: column;
     overflow: hidden;
     padding: 2.2% 4.2% 1.8%;
+    contain: layout style;
+    user-select: none;
+    -webkit-user-select: none;
   }
 
-  /* Sizes are 2x because the parent zoom-layer renders at 2x supersampled resolution (scale(zoom / 2)) */
   .mushaf-page.side-single {
-    border-radius: 16px;
-    border: 2px solid var(--edge-subtle);
+    border-radius: 8px;
+    border: 1px solid var(--edge-subtle);
     box-shadow: var(--mushaf-shadow);
   }
 
   .mushaf-page.side-left {
-    border-radius: 16px 0 0 16px;
-    border: 2px solid var(--edge-subtle);
-    border-right: 2px solid color-mix(in srgb, var(--edge) 65%, var(--mushaf-ink) 12%);
+    border-radius: 8px 0 0 8px;
+    border: 1px solid var(--edge-subtle);
+    border-right: 1px solid color-mix(in srgb, var(--edge) 65%, var(--mushaf-ink) 12%);
     padding-right: 5%;
     padding-left: 4%;
   }
 
   .mushaf-page.side-right {
-    border-radius: 0 16px 16px 0;
-    border: 2px solid var(--edge-subtle);
+    border-radius: 0 8px 8px 0;
+    border: 1px solid var(--edge-subtle);
     border-left: none;
     padding-left: 5%;
     padding-right: 4%;
   }
 
-  /* Soft, realistic 3D book-binding crease (no harsh black stripe!) */
   .gutter-shade {
     position: absolute;
     top: 0;
     bottom: 0;
-    width: 68px;
+    width: 34px;
     pointer-events: none;
     z-index: 4;
   }
@@ -541,16 +433,34 @@
     );
   }
 
+  .page-column {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+    max-width: 100%;
+    aspect-ratio: 345 / 572;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .page-column.opening-column {
+    width: 100%;
+    aspect-ratio: auto;
+  }
+
   .running-head {
     flex: 0 0 auto;
-    min-height: 36px;
+    min-height: calc(22px * var(--page-zoom, 1));
+    width: 100%;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
-    padding: 0 12px 8px;
+    gap: calc(8px * var(--page-zoom, 1));
+    padding: 0 0 calc(4px * var(--page-zoom, 1));
     font-family: var(--font-ar);
-    font-size: 25px;
+    font-size: calc(13.5px * var(--page-zoom, 1));
     color: var(--text-2);
     opacity: 0.88;
     line-height: 1.1;
@@ -594,14 +504,24 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 1.2% 0;
+    padding: 0.5% 0;
   }
 
   .svg-host.opening-host {
     padding: 0;
   }
 
-  /* Official KFGQPC 1441H Medina Mushaf opening frame (GPU alpha-masked for Light/Dark/DMS themes) */
+  .page-stage {
+    position: relative;
+    height: 100%;
+    max-width: 100%;
+    aspect-ratio: 345 / 550;
+  }
+
+  .page-stage.opening-stage {
+    aspect-ratio: 286.53 / 407.55;
+  }
+
   .opening-frame-mask {
     position: absolute;
     inset: 0;
@@ -619,30 +539,54 @@
     mask-position: center;
   }
 
-  .svg-host :global(svg) {
-    position: relative;
-    z-index: 1;
+  .surah-banner-mask {
+    position: absolute;
+    left: 0.58%;
+    right: 0.58%;
+    z-index: 0;
+    pointer-events: none;
+    background: var(--accent);
+    opacity: 0.56;
+    -webkit-mask-image: var(--banner-url);
+    mask-image: var(--banner-url);
+    -webkit-mask-size: 100% 100%;
+    mask-size: 100% 100%;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-position: center;
+    mask-position: center;
+  }
+
+  .page-ink-canvas {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    pointer-events: none;
+  }
+
+  .overlay-svg {
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
     display: block;
-    fill: var(--mushaf-ink);
-    shape-rendering: geometricPrecision;
   }
 
-  /* Override explicit fill="#231f20" inside KFGQPC SVG so Dark Mode & DMS ink is crisp and bright */
-  .svg-host :global(svg #content path),
-  .svg-host :global(svg #ayah_markers path) {
-    fill: var(--mushaf-ink) !important;
+  .overlay-hl {
+    z-index: 1;
+    pointer-events: none;
   }
 
-  /* Authentic 1441H Medina Mushaf Surah Header ornament (matches opening pages 1–2 identically) */
-  .svg-host :global(.surah-hdr-ornament) {
-    color: color-mix(in srgb, var(--accent) 52%, var(--mushaf-ink) 48%);
-    opacity: 0.56;
+  .overlay-hit {
+    z-index: 3;
+    pointer-events: all;
   }
 
-  /* Invisible hit-target polygons stay on top for smooth hover/click */
-  .svg-host :global(path.ayahPolygon) {
+  .overlay-hit :global(path.ayahPolygon) {
     cursor: pointer;
     fill: transparent;
     fill-opacity: 0;
@@ -650,24 +594,27 @@
     pointer-events: all;
   }
 
-  /* Fluid connected highlight shape with smooth rounded outer & inner step fillets (rendered BEHIND calligraphy) */
-  .svg-host :global(g.ayah-hl path) {
+  .ayah-hl-path {
     fill: var(--accent);
     fill-opacity: 0;
     pointer-events: none;
-    transition: fill-opacity 140ms var(--ease-out);
+    /* Soft lingering trail when leaving an ayah (<= 200ms) */
+    transition: fill-opacity 190ms var(--ease-out) 35ms;
   }
 
-  .svg-host :global(g.ayah-hl.is-hovered path) {
+  .ayah-hl-path.is-hovered {
     fill-opacity: 0.11;
+    transition: fill-opacity 130ms var(--ease-out) 0ms;
   }
 
-  .svg-host :global(g.ayah-hl.is-selected path) {
+  .ayah-hl-path.is-selected {
     fill-opacity: 0.17;
+    transition: fill-opacity 130ms var(--ease-out) 0ms;
   }
 
-  .svg-host :global(g.ayah-hl.is-active path) {
+  .ayah-hl-path.is-active {
     fill-opacity: 0.22;
+    transition: fill-opacity 150ms var(--ease-out) 0ms;
   }
 
   .page-folio {
@@ -675,15 +622,14 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding-top: 8px;
+    padding-top: calc(4px * var(--page-zoom, 1));
     font-family: var(--font-ar);
-    font-size: 25px;
+    font-size: calc(13.5px * var(--page-zoom, 1));
     color: var(--text-2);
     opacity: 0.75;
     line-height: 1;
   }
 
-  /* Full-bleed edge-to-edge Mushaf page on phones (maximal Arabic calligraphy width) */
   @media (max-width: 720px) {
     .mushaf-page {
       padding: 1.2% 1% 1%;
@@ -696,8 +642,8 @@
     }
 
     .running-head {
-      padding: 0 18px 4px;
-      min-height: 28px;
+      padding: 0 0 4px;
+      min-height: 24px;
     }
 
     .svg-host {

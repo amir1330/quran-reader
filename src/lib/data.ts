@@ -9,14 +9,23 @@ export function toArabicIndic(n: number): string {
     .join('');
 }
 
+export type MushafOverlayPath = [number, number, string]; // [surah, ayah, svgPathD]
+export type MushafPageOverlay = [number[], MushafOverlayPath[], MushafOverlayPath[]]; // [bannerYs, hlPaths, hitPaths]
+
 let metaCache: MetaData | null = null;
 let pagesCache: PageVerse[][] | null = null;
 let translationCache: Record<string, string> | null = null;
 let translationPromise: Promise<Record<string, string>> | null = null;
-let tafsirCache: Record<string, string> | null = null;
-let tafsirPromise: Promise<Record<string, string>> | null = null;
+let searchTafsirStemsCache: Record<string, number[]> | null = null;
+let searchTafsirStemsPromise: Promise<Record<string, number[]>> | null = null;
 let tajweedCodesCache: Record<string, [number, string]> | null = null;
 let tajweedCodesPromise: Promise<Record<string, [number, string]>> | null = null;
+
+// Bounded per-Juz LRU caches so idle RAM stays minimal (~60KB overlays, ~300KB tafsir)
+const overlayJuzCache = new Map<number, Record<string, MushafPageOverlay>>();
+const overlayJuzInflight = new Map<number, Promise<Record<string, MushafPageOverlay>>>();
+const tafsirJuzCache = new Map<number, Record<string, string>>();
+const tafsirJuzInflight = new Map<number, Promise<Record<string, string>>>();
 
 export async function loadCoreData(): Promise<{
   meta: MetaData;
@@ -37,6 +46,84 @@ export async function loadCoreData(): Promise<{
   return { meta: metaCache, pages: pagesCache };
 }
 
+export function getPagePrimaryJuz(pageNumber: number): number {
+  return pagesCache?.[pageNumber - 1]?.[0]?.j ?? 1;
+}
+
+export function getCachedPageOverlay(pageNumber: number): MushafPageOverlay | null {
+  const juz = getPagePrimaryJuz(pageNumber);
+  const map = overlayJuzCache.get(juz);
+  return map ? map[String(pageNumber)] ?? null : null;
+}
+
+export async function loadPageOverlay(pageNumber: number): Promise<MushafPageOverlay | null> {
+  if (pageNumber < 1 || pageNumber > 604) return null;
+  const juz = getPagePrimaryJuz(pageNumber);
+  const cached = overlayJuzCache.get(juz);
+  if (cached) {
+    overlayJuzCache.delete(juz);
+    overlayJuzCache.set(juz, cached);
+    return cached[String(pageNumber)] ?? null;
+  }
+  let prom = overlayJuzInflight.get(juz);
+  if (!prom) {
+    prom = fetch(`/data/overlays-juz/j${juz}.json`)
+      .then((r) => {
+        if (!r.ok) throw new Error(`Overlay juz ${juz} failed`);
+        return r.json() as Promise<Record<string, MushafPageOverlay>>;
+      })
+      .then((data) => {
+        overlayJuzInflight.delete(juz);
+        overlayJuzCache.set(juz, data);
+        if (overlayJuzCache.size > 4) {
+          const oldest = overlayJuzCache.keys().next().value;
+          if (oldest !== undefined) overlayJuzCache.delete(oldest);
+        }
+        return data;
+      })
+      .catch(() => {
+        overlayJuzInflight.delete(juz);
+        return {};
+      });
+    overlayJuzInflight.set(juz, prom);
+  }
+  const map = await prom;
+  return map[String(pageNumber)] ?? null;
+}
+
+export async function loadTafsirJuzForPage(pageNumber: number): Promise<Record<string, string>> {
+  const juz = getPagePrimaryJuz(pageNumber);
+  const cached = tafsirJuzCache.get(juz);
+  if (cached) {
+    tafsirJuzCache.delete(juz);
+    tafsirJuzCache.set(juz, cached);
+    return cached;
+  }
+  let prom = tafsirJuzInflight.get(juz);
+  if (!prom) {
+    prom = fetch(`/data/tafsir-juz/j${juz}.json`)
+      .then((r) => {
+        if (!r.ok) throw new Error(`Tafsir juz ${juz} failed`);
+        return r.json() as Promise<Record<string, string>>;
+      })
+      .then((data) => {
+        tafsirJuzInflight.delete(juz);
+        tafsirJuzCache.set(juz, data);
+        if (tafsirJuzCache.size > 3) {
+          const oldest = tafsirJuzCache.keys().next().value;
+          if (oldest !== undefined) tafsirJuzCache.delete(oldest);
+        }
+        return data;
+      })
+      .catch(() => {
+        tafsirJuzInflight.delete(juz);
+        return {};
+      });
+    tafsirJuzInflight.set(juz, prom);
+  }
+  return prom;
+}
+
 export async function loadRussianTranslation(): Promise<Record<string, string>> {
   if (translationCache) return translationCache;
   if (!translationPromise) {
@@ -53,20 +140,20 @@ export async function loadRussianTranslation(): Promise<Record<string, string>> 
   return translationPromise;
 }
 
-export async function loadTafsirSaadi(): Promise<Record<string, string>> {
-  if (tafsirCache) return tafsirCache;
-  if (!tafsirPromise) {
-    tafsirPromise = fetch('/data/tafsir-saadi-ru.json')
+export async function loadSearchTafsirStems(): Promise<Record<string, number[]>> {
+  if (searchTafsirStemsCache) return searchTafsirStemsCache;
+  if (!searchTafsirStemsPromise) {
+    searchTafsirStemsPromise = fetch('/data/search-tafsir-stems.json')
       .then((r) => {
-        if (!r.ok) throw new Error('Не удалось загрузить тафсир');
-        return r.json() as Promise<Record<string, string>>;
+        if (!r.ok) throw new Error('Не удалось загрузить индекс тафсира');
+        return r.json() as Promise<Record<string, number[]>>;
       })
       .then((data) => {
-        tafsirCache = data;
+        searchTafsirStemsCache = data;
         return data;
       });
   }
-  return tafsirPromise;
+  return searchTafsirStemsPromise;
 }
 
 export async function loadAyahV2Codes(): Promise<Record<string, [number, string]>> {

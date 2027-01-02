@@ -15,7 +15,7 @@ Offline Quran reader for Linux and Android built with Tauri v2, Svelte 5, and Ty
 ### System dependencies (Arch Linux)
 
 ```bash
-yay -S webkit2gtk-4.1 gtk3 librsvg openssl libayatana-appindicator base-devel
+yay -S webkit2gtk-4.1 gtk3 librsvg openssl libayatana-appindicator gst-plugins-good gst-plugin-pipewire base-devel
 ```
 
 ### Install and fetch assets

@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import {
     loadAyahV2Codes,
     loadRussianTranslation,
-    loadTafsirSaadi,
+    loadTafsirJuzForPage,
     lookupTafsirSaadi,
   } from '../lib/data';
+  import { audioPlayer } from '../lib/audio.svelte';
+  import { RECITERS } from '../lib/audio-url';
   import { reader } from '../lib/state.svelte';
   import {
     ensureTajweedFontCss,
@@ -14,19 +15,22 @@
   } from '../lib/tajweed-font';
   import { tooltip } from '../lib/tooltip';
   import type { ActiveAyah, MetaData } from '../lib/types';
+  import AnimatedNumber from './AnimatedNumber.svelte';
   import Icon from './Icon.svelte';
 
   interface Props {
     meta: MetaData;
     getNeighborAyah: (delta: -1 | 1) => ActiveAyah | null;
     onStepAyah: (delta: -1 | 1) => void;
+    onPlayAyah: (s: number, a: number) => void;
   }
 
-  let { meta, getNeighborAyah, onStepAyah }: Props = $props();
+  let { meta, getNeighborAyah, onStepAyah, onPlayAyah }: Props = $props();
 
   // Use $state.raw so Svelte 5 never wraps 6,236-entry dictionaries in deep reactive Proxies
   let translationMap = $state.raw<Record<string, string> | null>(null);
   let tafsirMap = $state.raw<Record<string, string> | null>(null);
+  let loadedTafsirPage = 0;
   let v2CodesMap = $state.raw<Record<string, [number, string]> | null>(null);
   let loading = $state(false);
   let copied = $state(false);
@@ -68,17 +72,24 @@
     }
   });
 
-  function loadModalData() {
-    if ((translationMap && tafsirMap && v2CodesMap) || loading) return;
-    loading = true;
+  function loadModalData(pageNum: number) {
+    const needTr = !translationMap;
+    const needV2 = !v2CodesMap;
+    const needTf = reader.showTafsir && (!tafsirMap || loadedTafsirPage !== pageNum);
+    if (!needTr && !needV2 && !needTf) return;
+
+    if (needTr || needV2) loading = true;
     Promise.all([
-      translationMap ? Promise.resolve(translationMap) : loadRussianTranslation(),
-      tafsirMap ? Promise.resolve(tafsirMap) : loadTafsirSaadi(),
-      v2CodesMap ? Promise.resolve(v2CodesMap) : loadAyahV2Codes(),
+      needTr ? loadRussianTranslation() : Promise.resolve(translationMap),
+      needTf ? loadTafsirJuzForPage(pageNum) : Promise.resolve(tafsirMap),
+      needV2 ? loadAyahV2Codes() : Promise.resolve(v2CodesMap),
     ])
       .then(([tr, tf, v2]) => {
         translationMap = tr;
-        tafsirMap = tf;
+        if (tf) {
+          tafsirMap = tf;
+          loadedTafsirPage = pageNum;
+        }
         v2CodesMap = v2;
       })
       .finally(() => {
@@ -86,29 +97,20 @@
       });
   }
 
-  // Warm up modal data and current page font after initial paint
-  onMount(() => {
-    const timer = setTimeout(() => {
-      loadModalData();
-      preloadTajweedFont(reader.page);
-    }, 650);
-    return () => clearTimeout(timer);
-  });
-
-  // Pre-warm QCF4 font for the visible page whenever the user turns pages
+  // Strictly on-demand: load only translation + current Juz tafsir (~300KB) when modal opens!
   $effect(() => {
-    preloadTajweedFont(reader.page);
-  });
-
-  $effect(() => {
-    if (reader.activeAyah) {
-      loadModalData();
+    const a = reader.activeAyah;
+    const _showTf = reader.showTafsir;
+    if (a) {
+      loadModalData(a.page);
+      preloadTajweedFont(a.page);
     }
   });
 
   const activeSurah = $derived(displayAyah ? meta.surahs[displayAyah.s - 1] : null);
   const verseKey = $derived(displayAyah ? `${displayAyah.s}:${displayAyah.a}` : '');
   const isFav = $derived(verseKey ? reader.isFavorite(verseKey) : false);
+  const isPlayingThis = $derived(Boolean(verseKey && audioPlayer.playing && audioPlayer.currentKey === verseKey));
 
   const nextAyah = $derived(reader.activeAyah ? getNeighborAyah(1) : null);
   const prevAyah = $derived(reader.activeAyah ? getNeighborAyah(-1) : null);
@@ -153,7 +155,8 @@
     if (!displayAyah || !activeSurah || !curView) return;
     const parts = [
       displayAyah.text,
-      reader.showTranslation ? curView.translation : '',
+      reader.showTranslation && curView.translation ? curView.translation : '',
+      reader.showTafsir && curView.tafsir ? `Тафсир (ас-Саади):\n${curView.tafsir.text}` : '',
       `— Коран, ${activeSurah.nameRu} (${verseKey})`,
     ].filter(Boolean);
     try {
@@ -362,9 +365,30 @@
       <!-- Fixed top header -->
       <header class="panel-head">
         <div class="eyebrow">
-          {activeSurah.nameRu.toUpperCase()} · АЯТ {displayAyah.a}
+          {activeSurah.nameRu.toUpperCase()} · АЯТ <AnimatedNumber value={displayAyah.a} />
         </div>
         <div class="actions">
+          <button
+            type="button"
+            class="icon-btn"
+            class:fav-active={isPlayingThis}
+            tabindex={isOpen ? 0 : -1}
+            onclick={() => {
+              if (displayAyah) onPlayAyah(displayAyah.s, displayAyah.a);
+            }}
+            use:tooltip={{
+              text: isPlayingThis ? 'Пауза' : `Слушать · ${RECITERS[reader.reciter].nameRu}`,
+              side: 'top',
+            }}
+            aria-label={isPlayingThis ? 'Пауза' : 'Слушать аят'}
+          >
+            {#key isPlayingThis}
+              <span class="play-glyph">
+                <Icon name={isPlayingThis ? 'pause' : 'play'} size={15} />
+              </span>
+            {/key}
+          </button>
+
           <button
             type="button"
             class="icon-btn fav-btn"
@@ -419,7 +443,7 @@
 
           <button
             type="button"
-            class="icon-btn"
+            class="icon-btn close-btn"
             tabindex={isOpen ? 0 : -1}
             onclick={() => reader.closeAyah()}
             use:tooltip={{ text: 'Закрыть', shortcut: 'Esc', side: 'top' }}
@@ -434,7 +458,7 @@
       <div bind:this={bodyEl} class="panel-body" style={`--mfs: ${reader.modalFontScale};`}>
         <div bind:this={carouselEl} class="ayah-carousel">
           {#each [nextView, curView, prevView] as slotView, slotIdx (slotIdx)}
-            <div class="ayah-slot">
+            <div class="ayah-slot" class:is-current={slotIdx === 1}>
               {#if slotView}
                 {#if slotView.useV4}
                   <div
@@ -495,7 +519,7 @@
           <Icon name="chevron-left" size={18} />
         </button>
 
-        <span class="meta-page">Стр. {displayAyah.page}</span>
+        <span class="meta-page">Стр. <AnimatedNumber value={displayAyah.page} /></span>
 
         <button
           type="button"
@@ -524,7 +548,7 @@
     padding: 24px;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 210ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: opacity var(--dur-scrim) var(--ease-out);
     will-change: opacity;
     backface-visibility: hidden;
   }
@@ -536,6 +560,7 @@
 
   .panel {
     width: min(650px, 100%);
+    height: min(76vh, 660px);
     max-height: min(84vh, 740px);
     background: var(--surface-elevated);
     border: 1px solid var(--edge);
@@ -547,8 +572,8 @@
     transform: translate3d(0, 10px, 0) scale(0.96);
     opacity: 0;
     transition:
-      transform 195ms var(--ease-out),
-      opacity 170ms cubic-bezier(0.22, 1, 0.36, 1);
+      transform var(--dur-panel) var(--ease-out),
+      opacity var(--dur-scrim) var(--ease-out);
     will-change: transform, opacity;
     backface-visibility: hidden;
   }
@@ -598,6 +623,41 @@
   .arrow-btn:hover {
     background: var(--hover);
     color: var(--text);
+  }
+
+  .icon-btn:active,
+  .arrow-btn:active {
+    transform: scale(0.88);
+  }
+
+  .close-btn {
+    transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out), transform 200ms var(--ease-out);
+  }
+
+  .close-btn:hover {
+    transform: rotate(90deg);
+  }
+
+  .close-btn:active {
+    transform: rotate(90deg) scale(0.86);
+  }
+
+  .play-glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    animation: play-morph 200ms cubic-bezier(0.2, 1.15, 0.32, 1);
+  }
+
+  @keyframes play-morph {
+    0% {
+      opacity: 0;
+      transform: scale(0.62) rotate(-18deg);
+    }
+    100% {
+      opacity: 1;
+      transform: scale(1) rotate(0deg);
+    }
   }
 
   .icon-btn.fav-active,
@@ -694,13 +754,13 @@
   .panel-body {
     flex: 1 1 auto;
     min-height: 0;
-    overflow-y: auto;
-    overflow-x: hidden;
+    overflow: hidden;
   }
 
   .ayah-carousel {
     display: flex;
     width: 300%;
+    height: 100%;
     transform: translate3d(-33.3333%, 0, 0);
     will-change: transform;
     backface-visibility: hidden;
@@ -709,7 +769,11 @@
   .ayah-slot {
     flex: 0 0 33.3333%;
     width: 33.3333%;
+    height: 100%;
     min-width: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior-y: contain;
     padding: 20px 26px 22px;
   }
 
@@ -790,6 +854,17 @@
   }
 
   /* Mobile bottom sheet (<= 720px) */
+  @media (max-height: 520px) {
+    .scrim {
+      padding: 10px 16px;
+    }
+
+    .panel {
+      height: 88dvh;
+      max-height: 88dvh;
+    }
+  }
+
   @media (max-width: 720px) {
     .scrim {
       align-items: flex-end;

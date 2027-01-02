@@ -14,7 +14,12 @@
     | 'copy'
     | 'check'
     | 'close'
-    | 'book';
+    | 'book'
+    | 'play'
+    | 'pause'
+    | 'skip-prev'
+    | 'skip-next'
+    | 'repeat';
 
   interface Props {
     name: IconName;
@@ -88,5 +93,21 @@
   {:else if name === 'book'}
     <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 22.5Z" />
     <path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 2.5Z" />
+  {:else if name === 'play'}
+    <polygon points="7.5 5 19.5 12 7.5 19 7.5 5" fill="currentColor" stroke="none" />
+  {:else if name === 'pause'}
+    <rect x="6.5" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none" />
+    <rect x="13.5" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none" />
+  {:else if name === 'skip-prev'}
+    <polygon points="17.5 6 8.5 12 17.5 18 17.5 6" fill="currentColor" stroke="none" />
+    <rect x="6" y="6" width="2" height="12" rx="0.8" fill="currentColor" stroke="none" />
+  {:else if name === 'skip-next'}
+    <polygon points="6.5 6 15.5 12 6.5 18 6.5 6" fill="currentColor" stroke="none" />
+    <rect x="16" y="6" width="2" height="12" rx="0.8" fill="currentColor" stroke="none" />
+  {:else if name === 'repeat'}
+    <polyline points="17 2.5 20.5 6 17 9.5" />
+    <path d="M4 11V9a3 3 0 0 1 3-3h13.5" />
+    <polyline points="7 21.5 3.5 18 7 14.5" />
+    <path d="M20 13v2a3 3 0 0 1-3 3H3.5" />
   {/if}
 </svg>

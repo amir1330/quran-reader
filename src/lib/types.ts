@@ -51,6 +51,8 @@ export interface ActiveAyah {
   page: number;
 }
 
+import type { ReciterId } from './audio-url';
+
 export interface PersistedReaderState {
   page: number;
   theme: ThemeMode;
@@ -60,4 +62,5 @@ export interface PersistedReaderState {
   favorites: string[];
   showTranslation: boolean;
   showTafsir: boolean;
+  reciter?: ReciterId;
 }

@@ -1,33 +1,41 @@
 <script lang="ts">
   import { listen } from '@tauri-apps/api/event';
   import { onMount } from 'svelte';
+  import AnimatedNumber from './components/AnimatedNumber.svelte';
+  import AnimatedText from './components/AnimatedText.svelte';
+  import AudioPlayer from './components/AudioPlayer.svelte';
   import AyahPanel from './components/AyahPanel.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import Icon from './components/Icon.svelte';
   import MushafPage from './components/MushafPage.svelte';
   import SettingsPopover from './components/SettingsPopover.svelte';
   import Sidebar from './components/Sidebar.svelte';
+  import { audioPlayer } from './lib/audio.svelte';
   import { getPageVerses, loadCoreData } from './lib/data';
-  import { reader } from './lib/state.svelte';
+  import { isPhoneDevice, reader } from './lib/state.svelte';
   import { hideTooltip, tooltip } from './lib/tooltip';
   import type { MetaData, PageVerse } from './lib/types';
 
   let meta = $state<MetaData | null>(null);
   let pages = $state<PageVerse[][] | null>(null);
   let loadError = $state<string | null>(null);
-  let windowWidth = $state(1280);
+  let windowWidth = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
+  let windowHeight = $state(typeof window !== 'undefined' ? window.innerHeight : 800);
   let viewportEl = $state<HTMLDivElement | null>(null);
   let zoomLayerEl = $state<HTMLDivElement | null>(null);
   let carouselEl = $state<HTMLDivElement | null>(null);
+  let centerSlotEl = $state<HTMLDivElement | null>(null);
 
   let panX = $state(0);
   let panY = $state(0);
   let isGesturing = $state(false);
   let smoothTransform = $state(false);
 
-  const isSpread = $derived(windowWidth >= 1120);
-  const isMobile = $derived(windowWidth <= 720);
-  const supersample = $derived(isMobile ? 1 : 2);
+  const isPhone = isPhoneDevice();
+  const isPhoneLandscape = $derived(isPhone && windowWidth > windowHeight);
+  const isMobile = $derived(isPhone || windowWidth <= 720);
+  const isSpread = $derived(!isPhone && windowWidth >= 1120);
+  let settledZoom = $state(1);
 
   function clampPan(x: number, y: number, z: number): [number, number] {
     if (z <= 1.01 || !viewportEl) return [0, 0];
@@ -41,8 +49,14 @@
 
   function applyTransformDom(z: number, x: number, y: number) {
     if (!zoomLayerEl) return;
-    const s = z / supersample;
-    zoomLayerEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${s.toFixed(5)})`;
+    const relScale = z / settledZoom;
+    if (Math.abs(relScale - 1) < 0.002 && Math.abs(x) < 0.5 && Math.abs(y) < 0.5) {
+      zoomLayerEl.style.transform = 'none';
+    } else if (Math.abs(relScale - 1) < 0.002) {
+      zoomLayerEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+    } else {
+      zoomLayerEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${relScale.toFixed(5)})`;
+    }
   }
 
   $effect(() => {
@@ -52,11 +66,13 @@
       panY = 0;
     }
     if (!isGesturing) {
+      // Re-rasterize SVG at true native vector resolution once zoom settles
+      settledZoom = z;
       applyTransformDom(z, panX, panY);
     }
   });
 
-  // Reset pan when the page changes
+  // Reset pan (and landscape scroll) when the page changes
   let lastTrackedPage = 0;
   $effect(() => {
     const p = reader.page;
@@ -64,6 +80,7 @@
       panX = 0;
       panY = 0;
       applyTransformDom(reader.zoom, 0, 0);
+      if (centerSlotEl) centerSlotEl.scrollTop = 0;
     }
     lastTrackedPage = p;
   });
@@ -89,7 +106,7 @@
     }
   }
 
-  // ---- Native Mobile Touch Gestures (1-finger RTL swipe, 2-finger pinch-zoom, 1-finger pan when zoomed, double-tap) ----
+  // ---- Native Touch Gestures (mobile + desktop touchscreen: 1-finger RTL swipe, 2-finger pinch-zoom in, 1-finger pan when zoomed, double-tap) ----
   let touchMode: 'none' | 'swipe' | 'pan' | 'pinch' = 'none';
   let touchStartX = 0;
   let touchStartY = 0;
@@ -102,13 +119,21 @@
   let touchLivePanX = 0;
   let touchLivePanY = 0;
   let lastTapAt = 0;
+  let sawTouchEvent = false;
+  const activeTouchPointers = new Map<number, { x: number; y: number }>();
 
   function onViewportTouchStart(e: TouchEvent) {
+    sawTouchEvent = true;
+    neighborsReady = true;
     if (reader.activeAyah || reader.paletteOpen || reader.settingsOpen || reader.sidebarOpen) {
       touchMode = 'none';
       return;
     }
     if (e.touches.length === 2) {
+      if (isPhone) {
+        touchMode = 'none';
+        return;
+      }
       e.preventDefault();
       touchMode = 'pinch';
       isGesturing = true;
@@ -132,7 +157,7 @@
       touchLiveZoom = reader.zoom;
       touchLivePanX = panX;
       touchLivePanY = panY;
-      touchMode = reader.zoom > 1.02 ? 'pan' : 'swipe';
+      touchMode = !isPhone && reader.zoom > 1.02 ? 'pan' : 'swipe';
     }
   }
 
@@ -144,8 +169,7 @@
       const dist = Math.hypot(dx, dy);
       const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
       const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-      const minZoom = windowWidth <= 720 ? 1.0 : 0.85;
-      const nextZoom = Math.max(minZoom, Math.min(3.0, touchPinchStartZoom * (dist / touchPinchStartDist)));
+      const nextZoom = Math.max(1.0, Math.min(3.0, touchPinchStartZoom * (dist / touchPinchStartDist)));
       const [nx, ny] = clampPan(
         touchLivePanX + (midX - touchLastX),
         touchLivePanY + (midY - touchLastY),
@@ -180,17 +204,17 @@
     } else if (touchMode === 'swipe') {
       const dx = t.clientX - touchStartX;
       const dy = t.clientY - touchStartY;
-      if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+      const swipeRatio = isPhoneLandscape ? 1.55 : 1.15;
+      const swipeMinDx = isPhoneLandscape ? 16 : 8;
+      if (Math.abs(dx) > swipeMinDx && Math.abs(dx) > Math.abs(dy) * swipeRatio) {
         e.preventDefault();
         isGesturing = true;
         smoothTransform = false;
-        // Clamp edge resistance at page 1 / 604
         const blocked = (dx > 0 && !canNext) || (dx < 0 && !canPrev);
         const effDx = blocked ? dx * 0.22 : dx;
-        if (carouselEl && !isSpread) {
-          // 1:1 finger-glued 3-slot ViewPager (scales by supersample: 1x on mobile, 2x on desktop)
+        if (carouselEl && isMobile) {
           carouselEl.style.transition = 'none';
-          carouselEl.style.transform = `translate3d(calc(-33.3333% + ${(effDx * supersample).toFixed(1)}px), 0, 0)`;
+          carouselEl.style.transform = `translate3d(calc(-33.3333% + ${effDx.toFixed(1)}px), 0, 0)`;
         } else {
           applyTransformDom(1, effDx * 0.6, 0);
         }
@@ -228,11 +252,10 @@
     setTimeout(finish, durationMs + 40);
   }
 
-  function onViewportTouchEnd(e: TouchEvent) {
+  function finishTouchEnd(dx: number, dy: number, remainingCount: number) {
     if (touchMode === 'pinch') {
-      if (e.touches.length < 2) {
-        const minZoom = windowWidth <= 720 ? 1.0 : 0.85;
-        const clamped = Math.max(minZoom, touchLiveZoom);
+      if (remainingCount < 2) {
+        const clamped = Math.max(1.0, touchLiveZoom);
         const finalZ = Math.abs(clamped - 1) < 0.04 ? 1 : Number(clamped.toFixed(3));
         const [fx, fy] = clampPan(touchLivePanX, touchLivePanY, finalZ);
         panX = fx;
@@ -255,9 +278,6 @@
     }
 
     if (touchMode === 'swipe') {
-      const t = e.changedTouches[0];
-      const dx = t ? t.clientX - touchStartX : 0;
-      const dy = t ? t.clientY - touchStartY : 0;
       const dt = Math.max(1, Date.now() - touchStartTime);
       const velocity = Math.abs(dx) / dt;
       const shouldTurn =
@@ -273,8 +293,7 @@
         const dir = dx > 0 ? 'right' : 'left';
         const canTurn = dir === 'right' ? canNext : canPrev;
         if (canTurn) {
-          if (carouselEl && !isSpread) {
-            // Velocity-aware continuous settle onto the already-visible adjacent page
+          if (carouselEl && isMobile) {
             const dur = velocity > 0.75 ? 165 : velocity > 0.35 ? 195 : 230;
             settlePageCarousel(dir === 'right' ? '0%' : '-66.6667%', dur, () => {
               if (dir === 'right') reader.nextPage(false);
@@ -297,8 +316,7 @@
         }
       }
 
-      // Spring smoothly back to center
-      if (carouselEl && !isSpread) {
+      if (carouselEl && isMobile) {
         settlePageCarousel('-33.3333%', 195);
       } else {
         smoothTransform = true;
@@ -310,12 +328,117 @@
     }
   }
 
+  function onViewportTouchEnd(e: TouchEvent) {
+    const t = e.changedTouches[0];
+    const dx = t ? t.clientX - touchStartX : 0;
+    const dy = t ? t.clientY - touchStartY : 0;
+    finishTouchEnd(dx, dy, e.touches.length);
+  }
+
+  // Fallback for Linux WebKitGTK touchscreens that emit PointerEvent(pointerType='touch') without TouchEvent
+  function onViewportPointerDown(e: PointerEvent) {
+    if (e.pointerType !== 'touch' || sawTouchEvent) return;
+    neighborsReady = true;
+    if (reader.activeAyah || reader.paletteOpen || reader.settingsOpen || reader.sidebarOpen) {
+      activeTouchPointers.clear();
+      touchMode = 'none';
+      return;
+    }
+    activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activeTouchPointers.size === 2) {
+      const pts = Array.from(activeTouchPointers.values());
+      touchMode = 'pinch';
+      isGesturing = true;
+      smoothTransform = false;
+      touchPinchStartDist = Math.max(20, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
+      touchPinchStartZoom = reader.zoom;
+      touchLiveZoom = reader.zoom;
+      touchLivePanX = panX;
+      touchLivePanY = panY;
+      touchLastX = (pts[0].x + pts[1].x) / 2;
+      touchLastY = (pts[0].y + pts[1].y) / 2;
+    } else if (activeTouchPointers.size === 1) {
+      touchStartX = e.clientX;
+      touchStartY = e.clientY;
+      touchLastX = e.clientX;
+      touchLastY = e.clientY;
+      touchStartTime = Date.now();
+      touchLiveZoom = reader.zoom;
+      touchLivePanX = panX;
+      touchLivePanY = panY;
+      touchMode = !isPhone && reader.zoom > 1.02 ? 'pan' : 'swipe';
+    }
+  }
+
+  function onViewportPointerMove(e: PointerEvent) {
+    if (e.pointerType !== 'touch' || sawTouchEvent || !activeTouchPointers.has(e.pointerId)) return;
+    activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (touchMode === 'pinch' && activeTouchPointers.size === 2) {
+      const pts = Array.from(activeTouchPointers.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      const nextZoom = Math.max(1.0, Math.min(3.0, touchPinchStartZoom * (dist / touchPinchStartDist)));
+      const [nx, ny] = clampPan(
+        touchLivePanX + (midX - touchLastX),
+        touchLivePanY + (midY - touchLastY),
+        nextZoom
+      );
+      touchLiveZoom = nextZoom;
+      touchLivePanX = nx;
+      touchLivePanY = ny;
+      touchLastX = midX;
+      touchLastY = midY;
+      applyTransformDom(touchLiveZoom, touchLivePanX, touchLivePanY);
+      return;
+    }
+
+    if (activeTouchPointers.size !== 1) return;
+    if (touchMode === 'pan') {
+      isGesturing = true;
+      smoothTransform = false;
+      const [nx, ny] = clampPan(
+        touchLivePanX + (e.clientX - touchLastX),
+        touchLivePanY + (e.clientY - touchLastY),
+        touchLiveZoom
+      );
+      touchLivePanX = nx;
+      touchLivePanY = ny;
+      touchLastX = e.clientX;
+      touchLastY = e.clientY;
+      applyTransformDom(touchLiveZoom, touchLivePanX, touchLivePanY);
+    } else if (touchMode === 'swipe') {
+      const dx = e.clientX - touchStartX;
+      const dy = e.clientY - touchStartY;
+      if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        isGesturing = true;
+        smoothTransform = false;
+        const blocked = (dx > 0 && !canNext) || (dx < 0 && !canPrev);
+        const effDx = blocked ? dx * 0.22 : dx;
+        if (carouselEl && isMobile) {
+          carouselEl.style.transition = 'none';
+          carouselEl.style.transform = `translate3d(calc(-33.3333% + ${effDx.toFixed(1)}px), 0, 0)`;
+        } else {
+          applyTransformDom(1, effDx * 0.6, 0);
+        }
+      }
+    }
+  }
+
+  function onViewportPointerUp(e: PointerEvent) {
+    if (e.pointerType !== 'touch' || sawTouchEvent || !activeTouchPointers.has(e.pointerId)) return;
+    activeTouchPointers.delete(e.pointerId);
+    finishTouchEnd(e.clientX - touchStartX, e.clientY - touchStartY, activeTouchPointers.size);
+  }
+
   const allAyahs = $derived(() => {
-    if (!pages) return [] as { key: string; s: number; a: number; text: string; page: number }[];
-    const flat: { key: string; s: number; a: number; text: string; page: number }[] = [];
+    if (!pages)
+      return [] as { key: string; s: number; a: number; j: number; h: number; text: string; page: number }[];
+    const flat: { key: string; s: number; a: number; j: number; h: number; text: string; page: number }[] = [];
     for (let p = 0; p < pages.length; p++) {
       for (const v of pages[p]) {
-        flat.push({ key: `${v.s}:${v.a}`, s: v.s, a: v.a, text: v.t, page: p + 1 });
+        flat.push({ key: `${v.s}:${v.a}`, s: v.s, a: v.a, j: v.j, h: v.h, text: v.t, page: p + 1 });
       }
     }
     return flat;
@@ -336,16 +459,23 @@
     const flat = allAyahs();
     if (flat.length === 0) return;
 
+    const { right: visRight, left: visLeft } = reader.getSpreadFor(isSpread);
+    const pausedOnVisiblePage =
+      audioPlayer.active &&
+      audioPlayer.current !== null &&
+      (audioPlayer.current.page === visRight || audioPlayer.current.page === visLeft);
+
     const currentKey = openModal
       ? reader.activeAyah
         ? `${reader.activeAyah.s}:${reader.activeAyah.a}`
         : null
-      : reader.selectedAyahKey;
+      : audioPlayer.playing && audioPlayer.currentKey
+        ? audioPlayer.currentKey
+        : reader.selectedAyahKey ?? (pausedOnVisiblePage ? audioPlayer.currentKey : null);
 
     let nextIdx: number;
     if (!currentKey) {
-      const { right } = reader.getSpreadFor(isSpread);
-      const firstOnPage = flat.findIndex((x) => x.page === right);
+      const firstOnPage = flat.findIndex((x) => x.page === visRight);
       nextIdx = firstOnPage >= 0 ? firstOnPage : 0;
     } else {
       const idx = flat.findIndex((x) => x.key === currentKey);
@@ -370,11 +500,17 @@
         page: target.page,
       });
     }
+
+    // Follow along with audio ONLY while actively playing (never auto-resume when paused!)
+    if (audioPlayer.playing && meta) {
+      audioPlayer.jumpToAyah(flat, meta, target.s, target.a);
+    }
   }
 
   onMount(() => {
     const updateWidth = () => {
       windowWidth = window.innerWidth;
+      windowHeight = window.innerHeight;
     };
     updateWidth();
     window.addEventListener('resize', updateWidth);
@@ -425,10 +561,12 @@
       applyTransformDom(snappedZoom, cx, cy);
     };
 
-    // Two-finger horizontal swipe (turns pages 1 by 1 when not zoomed in)
+    // Two-finger horizontal touchpad swipe (strictly 1 gesture = 1 page turn, ignores momentum tail)
     let swipeAcc = 0;
-    let swipeCooldownUntil = 0;
-    let swipeResetTimer: ReturnType<typeof setTimeout> | null = null;
+    let swipeLocked = false;
+    let swipeLockedAt = 0;
+    let lastSwipeAbsX = 0;
+    let swipeIdleTimer: ReturnType<typeof setTimeout> | null = null;
 
     const onWheel = (e: WheelEvent) => {
       // 1. Ctrl+Wheel zoom
@@ -442,7 +580,7 @@
           livePanY = panY;
         }
         const factor = Math.exp(-e.deltaY * 0.0065);
-        liveZoom = Math.max(0.75, Math.min(2.4, liveZoom * factor));
+        liveZoom = Math.max(1.0, Math.min(2.4, liveZoom * factor));
         const [cx, cy] = clampPan(livePanX, livePanY, liveZoom);
         livePanX = cx;
         livePanY = cy;
@@ -482,28 +620,43 @@
         return;
       }
 
-      // 3. At 100% zoom: two-finger horizontal swipe turns pages 1 by 1
+      // 3. At 100% zoom: two-finger horizontal swipe turns pages cleanly (ignores inertia tail)
       const absX = Math.abs(e.deltaX);
       const absY = Math.abs(e.deltaY);
-      if (absX > absY * 1.25 && absX > 3) {
+      if (absX > absY * 1.25 && absX > 2) {
         e.preventDefault();
         const now = Date.now();
-        if (now < swipeCooldownUntil) return;
 
-        swipeAcc += e.deltaX;
-        if (swipeResetTimer) clearTimeout(swipeResetTimer);
-        swipeResetTimer = setTimeout(() => {
+        if (swipeIdleTimer) clearTimeout(swipeIdleTimer);
+        swipeIdleTimer = setTimeout(() => {
           swipeAcc = 0;
+          swipeLocked = false;
+          lastSwipeAbsX = 0;
         }, 160);
 
-        if (Math.abs(swipeAcc) >= 60) {
+        // Unlock early only if the user starts a fresh deliberate flick (clear acceleration)
+        if (swipeLocked) {
+          if (now - swipeLockedAt > 240 && absX > lastSwipeAbsX + 10 && absX > 14) {
+            swipeLocked = false;
+            swipeAcc = 0;
+          } else {
+            lastSwipeAbsX = absX;
+            return;
+          }
+        }
+
+        lastSwipeAbsX = absX;
+        swipeAcc += e.deltaX;
+
+        if (Math.abs(swipeAcc) >= 65) {
           if (swipeAcc > 0) {
             reader.prevPage(isSpread);
           } else {
             reader.nextPage(isSpread);
           }
           swipeAcc = 0;
-          swipeCooldownUntil = now + 320;
+          swipeLocked = true;
+          swipeLockedAt = now;
         }
       }
     };
@@ -549,7 +702,7 @@
             livePanY = panY;
           }
           if (Number.isFinite(scale) && scale > 0) {
-            liveZoom = Math.max(0.75, Math.min(2.4, pinchBaseZoom * scale));
+            liveZoom = Math.max(1.0, Math.min(2.4, pinchBaseZoom * scale));
             const [cx, cy] = clampPan(livePanX, livePanY, liveZoom);
             livePanX = cx;
             livePanY = cy;
@@ -617,8 +770,6 @@
           reader.settingsOpen = false;
         } else if (reader.activeAyah) {
           reader.closeAyah();
-        } else if (reader.immersive) {
-          reader.immersive = false;
         } else if (reader.selectedAyahKey) {
           reader.selectedAyahKey = null;
         } else if (reader.sidebarOpen) {
@@ -629,7 +780,7 @@
 
       if (inInput || reader.paletteOpen) return;
 
-      // Inside Ayah modal: RTL — Left is NEXT ayah (+1), Right is PREVIOUS ayah (-1)
+      // Inside Ayah modal: RTL — Left/Right switch ayahs, Up/Down smoothly scroll modal content
       if (reader.activeAyah) {
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
@@ -637,6 +788,32 @@
         } else if (e.key === 'ArrowRight') {
           e.preventDefault();
           stepSelectedAyah(-1, true);
+        } else if (
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'PageDown' ||
+          e.key === 'PageUp'
+        ) {
+          e.preventDefault();
+          const slot = document.querySelector<HTMLElement>('.ayah-slot.is-current');
+          if (slot) {
+            const step =
+              e.key === 'PageDown' || e.key === 'PageUp'
+                ? Math.round(slot.clientHeight * 0.78)
+                : 130;
+            const delta = e.key === 'ArrowDown' || e.key === 'PageDown' ? step : -step;
+            slot.scrollBy({ top: delta, behavior: 'smooth' });
+          }
+        } else if (e.code === 'Space') {
+          e.preventDefault();
+          if (meta) {
+            audioPlayer.playAyah(
+              allAyahs(),
+              meta,
+              reader.activeAyah.s,
+              reader.activeAyah.a
+            );
+          }
         }
         return;
       }
@@ -653,11 +830,27 @@
         if (item) {
           reader.openAyah({ s: item.s, a: item.a, text: item.text, page: item.page });
         }
-      } else if (e.key === 'ArrowLeft' || e.key === 'PageDown' || e.code === 'Space') {
+      } else if (e.code === 'Space') {
         e.preventDefault();
+        if (reader.selectedAyahKey && meta) {
+          const item = allAyahs().find((x) => x.key === reader.selectedAyahKey);
+          if (item) {
+            if (audioPlayer.active && audioPlayer.currentKey === item.key) {
+              audioPlayer.togglePlay();
+            } else {
+              audioPlayer.playAyah(allAyahs(), meta, item.s, item.a);
+            }
+          }
+        } else if (audioPlayer.active) {
+          audioPlayer.togglePlay();
+        }
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageDown') {
+        e.preventDefault();
+        if (e.repeat && performance.now() - e.timeStamp > 45) return;
         reader.nextPage(isSpread);
       } else if (e.key === 'ArrowRight' || e.key === 'PageUp') {
         e.preventDefault();
+        if (e.repeat && performance.now() - e.timeStamp > 45) return;
         reader.prevPage(isSpread);
       } else if (e.code === 'Digit0' || e.code === 'Numpad0') {
         e.preventDefault();
@@ -670,9 +863,6 @@
       } else if (e.code === 'KeyB') {
         e.preventDefault();
         reader.toggleSidebar();
-      } else if (e.code === 'KeyF') {
-        e.preventDefault();
-        reader.toggleImmersive();
       }
     };
 
@@ -691,46 +881,20 @@
     };
   });
 
-  // Coalesce heavy SVG page swaps during rapid key-spam:
-  // - Single taps render immediately (0ms latency).
-  // - Rapid taps (<140ms apart) update reader.page + topbar on every press, and skip intermediate SVGs
-  //   so tapping 5x fast jumps straight to the 5th page with zero backlog.
-  let displayPage = $state(1);
-  let lastPageChangeAt = 0;
-  let displayPageTimer: ReturnType<typeof setTimeout> | null = null;
-
-  $effect(() => {
-    const target = reader.page;
-    const now = performance.now();
-    const rapid = lastPageChangeAt > 0 && now - lastPageChangeAt < 140;
-    lastPageChangeAt = now;
-
-    if (displayPageTimer) {
-      clearTimeout(displayPageTimer);
-      displayPageTimer = null;
-    }
-
-    if (!rapid) {
-      displayPage = target;
-    } else {
-      displayPageTimer = setTimeout(() => {
-        displayPageTimer = null;
-        displayPage = reader.page;
-      }, 55);
-    }
-  });
-
   const visiblePages = $derived(() => reader.getSpreadFor(isSpread));
-
-  const renderedPages = $derived(() => {
-    if (!isSpread) return { right: displayPage, left: null as number | null };
-    const right = displayPage % 2 === 1 ? displayPage : displayPage - 1;
-    const left = right + 1 <= 604 ? right + 1 : null;
-    return { right, left };
-  });
+  const renderedPages = visiblePages;
+  let neighborsReady = $state(true);
 
   const headerInfo = $derived(() => {
-    if (!meta || !pages) return { title: 'Мусхаф', sub: '' };
+    if (!meta || !pages) {
+      return {
+        title: 'Мусхаф',
+        meaning: '',
+        juz: null as number | null,
+        right: null as number | null,
+        left: null as number | null,
+      };
+    }
     const { right, left } = visiblePages();
     const versesList = [
       ...getPageVerses(pages, right),
@@ -746,8 +910,6 @@
       }
     }
     const firstVerse = versesList[0];
-    const pageLabel = left ? `стр. ${right}–${left}` : `стр. ${right}`;
-    const juzLabel = firstVerse ? `джуз ${firstVerse.j}` : '';
     const title =
       visibleSurahs.length > 0
         ? visibleSurahs.map((s) => s.nameRu).join(', ')
@@ -755,7 +917,10 @@
     const meaning = visibleSurahs.length === 1 ? visibleSurahs[0].meaningRu : '';
     return {
       title,
-      sub: [meaning, juzLabel, pageLabel].filter(Boolean).join(' · '),
+      meaning,
+      juz: firstVerse ? firstVerse.j : null,
+      right,
+      left,
     };
   });
 
@@ -763,102 +928,107 @@
   const canNext = $derived((visiblePages().left ?? visiblePages().right) < 604);
 </script>
 
-<div class="shell" class:immersive={reader.immersive}>
-  {#if !reader.immersive}
-    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-    <header
-      class="topbar"
-      onclick={(e) => {
-        if (reader.settingsOpen && !(e.target as HTMLElement | null)?.closest('button')) {
-          reader.settingsOpen = false;
-        }
-      }}
-    >
-      <div class="topbar-left">
-        <button
-          type="button"
-          class="chrome-btn"
-          class:active={reader.sidebarOpen}
-          onclick={() => reader.toggleSidebar()}
-          use:tooltip={{
-            text: reader.sidebarOpen ? 'Скрыть панель' : 'Содержание',
-            shortcut: 'B',
-            side: 'bottom',
-          }}
-          aria-label={reader.sidebarOpen ? 'Скрыть панель' : 'Открыть содержание'}
-        >
-          <Icon name="sidebar" size={17} />
-        </button>
+<div class="shell" class:phone={isPhone} class:phone-landscape={isPhoneLandscape}>
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+  <header
+    class="topbar"
+    onclick={(e) => {
+      if (reader.settingsOpen && !(e.target as HTMLElement | null)?.closest('button')) {
+        reader.settingsOpen = false;
+      }
+    }}
+  >
+    <div class="topbar-left">
+      <button
+        type="button"
+        class="chrome-btn"
+        class:active={reader.sidebarOpen}
+        onclick={() => reader.toggleSidebar()}
+        use:tooltip={{
+          text: reader.sidebarOpen ? 'Скрыть панель' : 'Содержание',
+          shortcut: 'B',
+          side: 'bottom',
+        }}
+        aria-label={reader.sidebarOpen ? 'Скрыть панель' : 'Открыть содержание'}
+      >
+        <Icon name="sidebar" size={17} />
+      </button>
 
-        {#if meta && pages}
-          <div class="topbar-meta">
-            <h1 class="topbar-title">{headerInfo().title}</h1>
-            {#if headerInfo().sub}
-              <span class="topbar-sub">{headerInfo().sub}</span>
-            {/if}
-          </div>
-        {/if}
-      </div>
-
-      <div class="topbar-right">
-        <button
-          type="button"
-          class="chrome-btn"
-          class:active={reader.settingsOpen}
-          data-settings-root
-          onclick={() => {
-            const next = !reader.settingsOpen;
-            if (next) {
-              reader.paletteOpen = false;
-              reader.sidebarOpen = false;
-            }
-            reader.settingsOpen = next;
-          }}
-          use:tooltip={{ text: 'Настройки', side: 'bottom' }}
-          aria-label="Настройки"
-          aria-expanded={reader.settingsOpen}
-        >
-          <Icon name="settings" size={16} />
-        </button>
-      </div>
-    </header>
-
-    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-    <div
-      class="sidebar-scrim"
-      class:open={reader.sidebarOpen}
-      onclick={(e) => {
-        e.stopPropagation();
-        reader.sidebarOpen = false;
-      }}
-    ></div>
-
-    <aside class="left-dock" class:expanded={reader.sidebarOpen} aria-label="Навигация">
       {#if meta && pages}
-        <Sidebar {meta} {pages} />
+        {@const h = headerInfo()}
+        <div class="topbar-meta">
+          <h1 class="topbar-title"><AnimatedText text={h.title} /></h1>
+          {#if h.right !== null}
+            <span class="topbar-sub">
+              {#if h.meaning}<AnimatedText text={h.meaning} /><span class="sub-sep">·</span>{/if}{#if h.juz !== null}<span class="sub-lbl">джуз</span><AnimatedNumber value={h.juz} /><span class="sub-sep">·</span>{/if}<span class="sub-lbl">стр.</span><AnimatedNumber value={h.right} />{#if h.left !== null}<span class="sub-dash">–</span><AnimatedNumber value={h.left} />{/if}
+            </span>
+          {/if}
+        </div>
       {/if}
-      <div class="dock-edge" aria-hidden="true">
-        <svg class="fillet fillet-top" width="11" height="11" viewBox="0 0 11 11">
-          <path d="M 0 0 L 11 0 A 10 10 0 0 0 1 10 L 0 11 Z" fill="var(--surface)" />
-        </svg>
-        <svg class="fillet fillet-bottom" width="11" height="11" viewBox="0 0 11 11">
-          <path d="M 0 11 L 11 11 A 10 10 0 0 1 1 1 L 0 0 Z" fill="var(--surface)" />
-        </svg>
-      </div>
-    </aside>
+    </div>
 
-    <SettingsPopover onResetView={resetView} />
-  {:else}
-    <button
-      type="button"
-      class="exit-immersive-btn"
-      onclick={() => reader.toggleImmersive()}
-      use:tooltip={{ text: 'Выйти из режима чтения', shortcut: 'Esc', side: 'left' }}
-      aria-label="Выйти из режима чтения"
-    >
-      <Icon name="exit-immersive" size={16} />
-    </button>
-  {/if}
+    <div class="topbar-right">
+      <AudioPlayer />
+
+      <button
+        type="button"
+        class="chrome-btn"
+        class:active={reader.settingsOpen}
+        data-settings-root
+        onclick={() => {
+          const next = !reader.settingsOpen;
+          if (next) {
+            reader.paletteOpen = false;
+            reader.sidebarOpen = false;
+          }
+          reader.settingsOpen = next;
+        }}
+        use:tooltip={{ text: 'Настройки', side: 'bottom' }}
+        aria-label="Настройки"
+        aria-expanded={reader.settingsOpen}
+      >
+        <Icon name="settings" size={16} />
+      </button>
+    </div>
+  </header>
+
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+  <div
+    class="sidebar-scrim"
+    class:open={reader.sidebarOpen}
+    onclick={(e) => {
+      e.stopPropagation();
+      reader.sidebarOpen = false;
+    }}
+  ></div>
+
+  <aside class="left-dock" class:expanded={reader.sidebarOpen} aria-label="Навигация">
+    {#if meta && pages}
+      <Sidebar
+        {meta}
+        {pages}
+        onPlaySurah={(surahId) => {
+          if (meta) audioPlayer.playSurah(allAyahs(), meta, surahId);
+        }}
+        onPlayJuz={(juzId) => {
+          if (meta) audioPlayer.playJuz(allAyahs(), meta, juzId);
+        }}
+        onPlayHizb={(hizbId) => {
+          if (meta) audioPlayer.playHizb(allAyahs(), meta, hizbId);
+        }}
+      />
+    {/if}
+    <div class="dock-edge" aria-hidden="true">
+      <svg class="fillet fillet-top" width="11" height="11" viewBox="0 0 11 11">
+        <path d="M 0 0 L 11 0 A 10 10 0 0 0 1 10 L 0 11 Z" fill="var(--surface)" />
+      </svg>
+      <svg class="fillet fillet-bottom" width="11" height="11" viewBox="0 0 11 11">
+        <path d="M 0 11 L 11 11 A 10 10 0 0 1 1 1 L 0 0 Z" fill="var(--surface)" />
+      </svg>
+    </div>
+  </aside>
+
+  <SettingsPopover {meta} onResetView={resetView} />
 
   <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
   <main
@@ -897,12 +1067,17 @@
           ontouchmove={onViewportTouchMove}
           ontouchend={onViewportTouchEnd}
           ontouchcancel={onViewportTouchEnd}
+          onpointerdown={onViewportPointerDown}
+          onpointermove={onViewportPointerMove}
+          onpointerup={onViewportPointerUp}
+          onpointercancel={onViewportPointerUp}
         >
           <div
             bind:this={zoomLayerEl}
             class="zoom-layer"
             class:gesturing={isGesturing}
             class:smooth={smoothTransform}
+            style={`--page-zoom: ${settledZoom}`}
           >
             {#if isSpread && renderedPages().left}
               {@const rPage = renderedPages().right}
@@ -913,6 +1088,7 @@
                     pageNumber={lPage}
                     verses={getPageVerses(pages, lPage)}
                     nextPageFirstVerse={lPage < 604 ? getPageVerses(pages, lPage + 1)[0] ?? null : null}
+                    allPages={pages}
                     surahs={meta.surahs}
                     side="left"
                   />
@@ -922,18 +1098,19 @@
                     pageNumber={rPage}
                     verses={getPageVerses(pages, rPage)}
                     nextPageFirstVerse={rPage < 604 ? getPageVerses(pages, rPage + 1)[0] ?? null : null}
+                    allPages={pages}
                     surahs={meta.surahs}
                     side="right"
                   />
                 </div>
               </div>
-            {:else}
+            {:else if isMobile}
               {@const curPage = renderedPages().right}
               <div class="single-wrap">
-                <div bind:this={carouselEl} class="single-carousel">
+                <div bind:this={carouselEl} class="single-carousel" class:gesturing={isGesturing || pageSwipeSettling}>
                   <!-- Left slot (RTL next page: curPage + 1) -->
                   <div class="carousel-slot">
-                    {#if curPage < 604}
+                    {#if neighborsReady && curPage < 604}
                       <MushafPage
                         pageNumber={curPage + 1}
                         verses={getPageVerses(pages, curPage + 1)}
@@ -944,18 +1121,19 @@
                     {/if}
                   </div>
                   <!-- Center slot (current page) -->
-                  <div class="carousel-slot">
+                  <div bind:this={centerSlotEl} class="carousel-slot">
                     <MushafPage
                       pageNumber={curPage}
                       verses={getPageVerses(pages, curPage)}
                       nextPageFirstVerse={curPage < 604 ? getPageVerses(pages, curPage + 1)[0] ?? null : null}
+                      allPages={pages}
                       surahs={meta.surahs}
                       side="single"
                     />
                   </div>
                   <!-- Right slot (RTL previous page: curPage - 1) -->
                   <div class="carousel-slot">
-                    {#if curPage > 1}
+                    {#if neighborsReady && curPage > 1}
                       <MushafPage
                         pageNumber={curPage - 1}
                         verses={getPageVerses(pages, curPage - 1)}
@@ -966,6 +1144,18 @@
                     {/if}
                   </div>
                 </div>
+              </div>
+            {:else}
+              {@const curPage = renderedPages().right}
+              <div class="single-wrap">
+                <MushafPage
+                  pageNumber={curPage}
+                  verses={getPageVerses(pages, curPage)}
+                  nextPageFirstVerse={curPage < 604 ? getPageVerses(pages, curPage + 1)[0] ?? null : null}
+                  allPages={pages}
+                  surahs={meta.surahs}
+                  side="single"
+                />
               </div>
             {/if}
           </div>
@@ -986,7 +1176,14 @@
   </main>
 
   {#if meta && pages}
-    <AyahPanel {meta} {getNeighborAyah} onStepAyah={(d) => stepSelectedAyah(d, true)} />
+    <AyahPanel
+      {meta}
+      {getNeighborAyah}
+      onStepAyah={(d) => stepSelectedAyah(d, true)}
+      onPlayAyah={(s, a) => {
+        if (meta) audioPlayer.playAyah(allAyahs(), meta, s, a);
+      }}
+    />
     <CommandPalette {meta} {pages} />
   {/if}
 
@@ -1045,10 +1242,27 @@
   }
 
   .topbar-sub {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
     font-size: 12px;
+    line-height: 1.2;
     color: var(--text-2);
     white-space: nowrap;
     flex-shrink: 0;
+  }
+
+  .sub-sep {
+    opacity: 0.65;
+    padding: 0 2px;
+  }
+
+  .sub-lbl {
+    margin-right: 1px;
+  }
+
+  .sub-dash {
+    margin: 0 1px;
   }
 
   .topbar-right {
@@ -1089,7 +1303,7 @@
     background: var(--surface);
     transform: translate3d(-296px, 0, 0);
     pointer-events: none;
-    transition: transform 185ms var(--ease-out);
+    transition: transform var(--dur-panel) var(--ease-out);
     will-change: transform;
   }
 
@@ -1107,7 +1321,7 @@
     width: 1px;
     pointer-events: none;
     opacity: 0;
-    transition: opacity 150ms var(--ease-out);
+    transition: opacity var(--dur-scrim) var(--ease-out);
   }
 
   .left-dock.expanded .dock-edge {
@@ -1151,40 +1365,6 @@
     flex-direction: column;
     padding: 0;
     overflow: hidden;
-  }
-
-  .shell.immersive .stage {
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    border: none;
-    border-radius: 0;
-    padding: 10px 14px;
-  }
-
-  .exit-immersive-btn {
-    position: fixed;
-    top: 14px;
-    right: 14px;
-    z-index: 60;
-    width: 36px;
-    height: 36px;
-    border-radius: var(--r-control);
-    background: var(--surface);
-    border: 1px solid var(--edge);
-    color: var(--text-2);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    opacity: 0.45;
-    transition: opacity 110ms var(--ease-out), color 110ms, background-color 110ms;
-  }
-
-  .exit-immersive-btn:hover {
-    opacity: 1;
-    color: var(--text);
-    background: var(--hover);
   }
 
   .reader-row {
@@ -1260,7 +1440,6 @@
     width: 100%;
     height: 100%;
     transform-origin: center center;
-    transform: translate3d(0, 0, 0) scale(0.5);
   }
 
   .zoom-layer.gesturing,
@@ -1272,14 +1451,14 @@
     transition: transform 180ms var(--ease-out);
   }
 
-  /* Medina Mushaf page proportions (0.70 / 1.40) */
+  /* Medina Mushaf page proportions (0.645 / 1.29) for balanced symmetric margins around 345:550 text */
   .spread {
     display: flex;
     align-items: stretch;
     flex-shrink: 0;
-    width: calc(min(calc(100cqi - 24px), calc((100cqb - 20px) * 1.4)) * 2);
-    height: calc(min(calc(100cqb - 20px), calc((100cqi - 24px) / 1.4)) * 2);
-    border-radius: 16px;
+    width: calc(min(calc(100cqi - 24px), calc((100cqb - 20px) * 1.29)) * var(--page-zoom, 1));
+    height: calc(min(calc(100cqb - 20px), calc((100cqi - 24px) / 1.29)) * var(--page-zoom, 1));
+    border-radius: 8px;
     box-shadow: var(--mushaf-shadow);
   }
 
@@ -1291,8 +1470,8 @@
 
   .single-wrap {
     flex-shrink: 0;
-    width: calc(min(calc(100cqi - 24px), calc((100cqb - 20px) * 0.7)) * 2);
-    height: calc(min(calc(100cqb - 20px), calc((100cqi - 24px) / 0.7)) * 2);
+    width: calc(min(calc(100cqi - 24px), calc((100cqb - 20px) * 0.645)) * var(--page-zoom, 1));
+    height: calc(min(calc(100cqb - 20px), calc((100cqi - 24px) / 0.645)) * var(--page-zoom, 1));
     overflow: hidden;
   }
 
@@ -1301,6 +1480,9 @@
     width: 300%;
     height: 100%;
     transform: translate3d(-33.3333%, 0, 0);
+  }
+
+  .single-carousel.gesturing {
     will-change: transform;
     backface-visibility: hidden;
   }
@@ -1310,7 +1492,6 @@
     width: 33.3333%;
     height: 100%;
     min-width: 0;
-    contain: layout paint;
   }
 
   .status-box {
@@ -1350,7 +1531,7 @@
     display: none;
   }
 
-  /* Mobile layout (<= 720px) */
+  /* Mobile layout (<= 720px OR Android phone in portrait/landscape) */
   @media (max-width: 720px) {
     .topbar {
       height: 52px;
@@ -1395,10 +1576,6 @@
     /* Swipe replaces side arrow buttons on touchscreens, giving full edge-to-edge page width */
     .nav-arrow {
       display: none;
-    }
-
-    .zoom-layer {
-      transform: translate3d(0, 0, 0) scale(1);
     }
 
     .single-wrap {
@@ -1446,7 +1623,7 @@
       background: var(--scrim);
       opacity: 0;
       pointer-events: none;
-      transition: opacity 180ms var(--ease-out);
+      transition: opacity var(--dur-scrim) var(--ease-out);
       will-change: opacity;
       backface-visibility: hidden;
     }
@@ -1461,5 +1638,104 @@
       font-size: 13px;
       padding: 8px 14px;
     }
+  }
+
+  /* Phone landscape: full edge-to-edge page width with smooth native vertical scrolling */
+  .shell.phone-landscape {
+    --sidebar-w: min(56vw, 320px);
+  }
+
+  .shell.phone-landscape .topbar {
+    height: 46px;
+    padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+  }
+
+  .shell.phone-landscape .chrome-btn {
+    width: 38px;
+    height: 38px;
+    border-radius: 9px;
+  }
+
+  .shell.phone-landscape .stage {
+    top: 46px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    border: none;
+    border-radius: 0;
+    background: var(--mushaf-paper);
+  }
+
+  .shell.phone-landscape .nav-arrow {
+    display: none;
+  }
+
+  .shell.phone-landscape .book-viewport {
+    touch-action: pan-y;
+  }
+
+  .shell.phone-landscape .single-wrap {
+    width: 100cqi;
+    height: 100cqb;
+    background: var(--mushaf-paper);
+  }
+
+  .shell.phone-landscape .carousel-slot {
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    padding: 0 max(8px, env(safe-area-inset-right)) 24px max(8px, env(safe-area-inset-left));
+  }
+
+  .shell.phone-landscape .carousel-slot > :global(*) {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 0.68;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    flex-shrink: 0;
+  }
+
+  .shell.phone-landscape .left-dock {
+    top: 46px;
+    width: var(--sidebar-w);
+    transform: translate3d(-100%, 0, 0);
+    backface-visibility: hidden;
+  }
+
+  .shell.phone-landscape .left-dock.expanded {
+    transform: translate3d(0, 0, 0);
+    pointer-events: auto;
+  }
+
+  .shell.phone-landscape .dock-edge {
+    bottom: 0;
+  }
+
+  .shell.phone-landscape .fillet-bottom {
+    display: none;
+  }
+
+  .shell.phone-landscape .sidebar-scrim {
+    display: block;
+    position: fixed;
+    top: 46px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 45;
+    background: var(--scrim);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dur-scrim) var(--ease-out);
+  }
+
+  .shell.phone-landscape .sidebar-scrim.open {
+    opacity: 1;
+    pointer-events: auto;
   }
 </style>

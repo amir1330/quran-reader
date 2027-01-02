@@ -1,12 +1,12 @@
 /**
- * Registers official KFGQPC QPC V4 COLRv1 Tajweed per-page fonts (/fonts/qcf-v4/p{N}.woff2)
- * via synchronous CSSOM `@font-face` + `@font-palette-values` rules so BOTH WebKitGTK (Linux)
- * and Chromium WebView (Android) load every page reliably with zero `document.fonts.load` hangs
- * and full Dark Mode Tajweed support (base-palette: 1 = #ffffff ink + vivid dark Tajweed).
+ * Helpers for official KFGQPC QPC V4 COLRv1 Tajweed per-page fonts (/fonts/qcf-v4/p{N}.woff2).
+ *
+ * All @font-face and @font-palette-values rules are declared statically once in
+ * /fonts/qcf-v4/fonts.css (linked from index.html), so preloading NEVER mutates CSSOM
+ * or triggers WebKitGTK style invalidation.
  */
 
-const injectedRules = new Set<number>();
-let styleEl: HTMLStyleElement | null = null;
+const loadedTajweedPages = new Set<number>();
 
 export function getTajweedFontFamily(pageNumber: number): string {
   return `QCF4-P${pageNumber}`;
@@ -16,49 +16,25 @@ export function getTajweedDarkPaletteName(pageNumber: number): string {
   return `--qcf4-dark-${pageNumber}`;
 }
 
-export function ensureTajweedFontCss(pageNumber: number): void {
-  if (pageNumber < 1 || pageNumber > 604) return;
-  if (injectedRules.has(pageNumber) || typeof document === 'undefined') return;
-
-  if (!styleEl) {
-    styleEl = document.createElement('style');
-    styleEl.id = 'qcf4-tajweed-fonts';
-    document.head.appendChild(styleEl);
-  }
-
-  const family = getTajweedFontFamily(pageNumber);
-  const darkPalette = getTajweedDarkPaletteName(pageNumber);
-  const url = `/fonts/qcf-v4/p${pageNumber}.woff2`;
-
-  const faceRule = `@font-face { font-family: "${family}"; src: url("${url}") format("woff2"); font-display: block; }`;
-  const paletteRule = `@font-palette-values ${darkPalette} { font-family: "${family}"; base-palette: 1; }`;
-
-  const sheet = styleEl.sheet;
-  if (sheet) {
-    try {
-      sheet.insertRule(faceRule, sheet.cssRules.length);
-      sheet.insertRule(paletteRule, sheet.cssRules.length);
-      injectedRules.add(pageNumber);
-      return;
-    } catch {
-      // Fallback to text node if browser rejects @font-palette-values via insertRule
-    }
-  }
-
-  styleEl.appendChild(document.createTextNode(`${faceRule}\n${paletteRule}\n`));
-  injectedRules.add(pageNumber);
+export function ensureTajweedFontCss(_pageNumber: number): void {
+  // Static stylesheet /fonts/qcf-v4/fonts.css already declares all 604 faces & palettes.
 }
 
 /**
- * Best-effort background preload for neighbor pages (never blocks rendering).
+ * Best-effort background preload for the hovered / settled page so clicking an ayah
+ * displays Tajweed calligraphy instantaneously (0ms) with zero CSSOM style invalidation.
  */
 export function preloadTajweedFont(pageNumber: number): void {
   if (pageNumber < 1 || pageNumber > 604 || typeof document === 'undefined') return;
-  ensureTajweedFontCss(pageNumber);
+  if (loadedTajweedPages.has(pageNumber)) return;
+  loadedTajweedPages.add(pageNumber);
+
   const family = getTajweedFontFamily(pageNumber);
   try {
-    void document.fonts.load(`34px "${family}"`, '\uFC41').catch(() => {});
+    void document.fonts.load(`34px "${family}"`, '\uFC41').catch(() => {
+      loadedTajweedPages.delete(pageNumber);
+    });
   } catch {
-    // Ignore
+    loadedTajweedPages.delete(pageNumber);
   }
 }

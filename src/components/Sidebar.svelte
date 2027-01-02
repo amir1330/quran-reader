@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { findVerseText, loadRussianTranslation, loadTafsirSaadi } from '../lib/data';
+  import { audioPlayer } from '../lib/audio.svelte';
+  import { findVerseText, loadRussianTranslation, loadSearchTafsirStems } from '../lib/data';
   import {
     buildQuranSearchIndexAsync,
     searchQuran,
@@ -14,11 +15,16 @@
   interface Props {
     meta: MetaData;
     pages: PageVerse[][];
+    onPlaySurah: (surahId: number) => void;
+    onPlayJuz: (juzId: number) => void;
+    onPlayHizb: (hizbId: number) => void;
   }
 
-  let { meta, pages }: Props = $props();
+  let { meta, pages, onPlaySurah, onPlayJuz, onPlayHizb }: Props = $props();
   let filter = $state('');
   let listEl = $state<HTMLDivElement | null>(null);
+  let tabsEl = $state<HTMLElement | null>(null);
+  let tabIndicator = $state({ x: 0, w: 0, ready: false });
   let searchIndex = $state.raw<QuranSearchIndex | null>(null);
   let indexLoading = $state(false);
   let indexStarted = false;
@@ -29,9 +35,9 @@
     indexLoading = true;
     Promise.all([
       loadRussianTranslation().catch(() => null),
-      loadTafsirSaadi().catch(() => null),
-    ]).then(([tr, tafsir]) => {
-      buildQuranSearchIndexAsync(pages, tr, tafsir, (ready) => {
+      loadSearchTafsirStems().catch(() => null),
+    ]).then(([tr, tafsirStems]) => {
+      buildQuranSearchIndexAsync(pages, tr, tafsirStems, (ready) => {
         searchIndex = ready;
         indexLoading = false;
       });
@@ -85,12 +91,44 @@
   }
 
   $effect(() => {
-    if (reader.sidebarOpen && listEl) {
-      requestAnimationFrame(() => {
-        const activeRow = listEl?.querySelector('.row.active');
-        if (activeRow) activeRow.scrollIntoView({ block: 'center', behavior: 'instant' });
-      });
+    const _tab = reader.sidebarTab;
+    const _open = reader.sidebarOpen;
+    const _hasQ = hasQuery;
+    const nav = tabsEl;
+    if (!nav || _hasQ) return;
+    const btn = nav.querySelector<HTMLButtonElement>('.tab-btn.active');
+    if (btn) {
+      tabIndicator = {
+        x: btn.offsetLeft + 4,
+        w: Math.max(0, btn.offsetWidth - 8),
+        ready: true,
+      };
     }
+  });
+
+  function centerActiveRow(el: HTMLDivElement) {
+    const activeRow = el.querySelector<HTMLElement>('.row.active');
+    if (!activeRow) return;
+    const targetTop = activeRow.offsetTop - (el.clientHeight - activeRow.offsetHeight) / 2;
+    el.scrollTop = Math.max(0, targetTop);
+  }
+
+  // Keep sidebar pre-scrolled to the current surah/juz/hizb while closed (after page settles)
+  // AND synchronously the instant it opens, so it NEVER jumps after sliding in.
+  $effect(() => {
+    const _page = reader.page;
+    const _tab = reader.sidebarTab;
+    const open = reader.sidebarOpen;
+    const el = listEl;
+    if (!el || hasQuery) return;
+    if (open) {
+      centerActiveRow(el);
+      return;
+    }
+    const t = setTimeout(() => {
+      if (listEl && !reader.sidebarOpen) centerActiveRow(listEl);
+    }, 220);
+    return () => clearTimeout(t);
   });
 
   const tabs: { id: SidebarTab; label: string }[] = [
@@ -187,7 +225,7 @@
   </div>
 
   {#if !hasQuery}
-    <nav class="tabs" role="tablist">
+    <nav bind:this={tabsEl} class="tabs" role="tablist">
       {#each tabs as tab (tab.id)}
         <button
           type="button"
@@ -201,6 +239,13 @@
           {tab.label}
         </button>
       {/each}
+      {#if tabIndicator.ready}
+        <span
+          class="tab-indicator"
+          style={`transform: translate3d(${tabIndicator.x}px, 0, 0); width: ${tabIndicator.w}px`}
+          aria-hidden="true"
+        ></span>
+      {/if}
     </nav>
   {/if}
 
@@ -257,59 +302,107 @@
       {:else}
         {#each filteredSurahs() as s (s.id)}
           {@const active = s.id === currentSurahId}
-          <button
-            type="button"
-            class="row"
-            class:active
-            tabindex={reader.sidebarOpen ? 0 : -1}
-            onclick={() => jumpToPage(s.pages[0])}
-          >
-            <span class="num-pill" class:active>{s.id}</span>
-            <span class="row-main">
-              <span class="row-title">{s.meaningRu || s.nameRu}</span>
-              <span class="row-sub">{s.versesCount} аятов</span>
-            </span>
-            <span class="surah-ar" dir="rtl" lang="ar">{SURAH_AR_HARAKAT[s.id - 1] ?? s.nameAr}</span>
-          </button>
+          {@const playingThisSurah =
+            audioPlayer.playing && audioPlayer.scope.kind === 'all' && audioPlayer.current?.s === s.id}
+          <div class="row surah-row" class:active>
+            <button
+              type="button"
+              class="surah-main-btn"
+              tabindex={reader.sidebarOpen ? 0 : -1}
+              onclick={() => jumpToPage(s.pages[0])}
+            >
+              <span class="num-pill" class:active>{s.id}</span>
+              <span class="row-main">
+                <span class="row-title">{s.meaningRu || s.nameRu}</span>
+                <span class="row-sub">{s.versesCount} аятов</span>
+              </span>
+              <span class="surah-ar" dir="rtl" lang="ar">{SURAH_AR_HARAKAT[s.id - 1] ?? s.nameAr}</span>
+            </button>
+            <button
+              type="button"
+              class="surah-play-btn"
+              class:playing={playingThisSurah}
+              tabindex={reader.sidebarOpen ? 0 : -1}
+              onclick={(e) => {
+                e.stopPropagation();
+                onPlaySurah(s.id);
+              }}
+              aria-label={playingThisSurah ? 'Пауза' : `Слушать суру ${s.meaningRu || s.nameRu}`}
+            >
+              <Icon name={playingThisSurah ? 'pause' : 'play'} size={12} />
+            </button>
+          </div>
         {/each}
       {/if}
     {:else if reader.sidebarTab === 'juzs'}
       {#each filteredJuzs() as j (j.id)}
         {@const active = j.id === currentJuzId}
         {@const surah = meta.surahs[j.surahId - 1]}
-        <button
-          type="button"
-          class="row"
-          class:active
-          tabindex={reader.sidebarOpen ? 0 : -1}
-          onclick={() => jumpToPage(j.startPage)}
-        >
-          <span class="num-pill" class:active>{j.id}</span>
-          <span class="row-main">
-            <span class="row-title">Джуз {j.id}</span>
-            <span class="row-sub">{surah?.meaningRu || j.surahNameRu} · {j.firstVerseKey}</span>
-          </span>
-          <span class="surah-ar" dir="rtl" lang="ar">{SURAH_AR_HARAKAT[j.surahId - 1] ?? surah?.nameAr ?? ''}</span>
-        </button>
+        {@const playingThisJuz =
+          audioPlayer.playing && audioPlayer.scope.kind === 'juz' && audioPlayer.scope.id === j.id}
+        <div class="row surah-row" class:active>
+          <button
+            type="button"
+            class="surah-main-btn"
+            tabindex={reader.sidebarOpen ? 0 : -1}
+            onclick={() => jumpToPage(j.startPage)}
+          >
+            <span class="num-pill" class:active>{j.id}</span>
+            <span class="row-main">
+              <span class="row-title">Джуз {j.id}</span>
+              <span class="row-sub">{surah?.meaningRu || j.surahNameRu} · {j.firstVerseKey}</span>
+            </span>
+            <span class="surah-ar" dir="rtl" lang="ar">{SURAH_AR_HARAKAT[j.surahId - 1] ?? surah?.nameAr ?? ''}</span>
+          </button>
+          <button
+            type="button"
+            class="surah-play-btn"
+            class:playing={playingThisJuz}
+            tabindex={reader.sidebarOpen ? 0 : -1}
+            onclick={(e) => {
+              e.stopPropagation();
+              onPlayJuz(j.id);
+            }}
+            aria-label={playingThisJuz ? 'Пауза' : `Слушать джуз ${j.id}`}
+          >
+            <Icon name={playingThisJuz ? 'pause' : 'play'} size={12} />
+          </button>
+        </div>
       {/each}
     {:else if reader.sidebarTab === 'hizbs'}
       {#each filteredHizbs() as h (h.id)}
         {@const active = h.id === currentHizbId}
         {@const surah = meta.surahs[h.surahId - 1]}
-        <button
-          type="button"
-          class="row"
-          class:active
-          tabindex={reader.sidebarOpen ? 0 : -1}
-          onclick={() => jumpToPage(h.startPage)}
-        >
-          <span class="num-pill" class:active>{h.id}</span>
-          <span class="row-main">
-            <span class="row-title">Хизб {h.id}</span>
-            <span class="row-sub">Джуз {h.juz} · {surah?.meaningRu || h.surahNameRu}</span>
-          </span>
-          <span class="surah-ar" dir="rtl" lang="ar">{SURAH_AR_HARAKAT[h.surahId - 1] ?? surah?.nameAr ?? ''}</span>
-        </button>
+        {@const playingThisHizb =
+          audioPlayer.playing && audioPlayer.scope.kind === 'hizb' && audioPlayer.scope.id === h.id}
+        <div class="row surah-row" class:active>
+          <button
+            type="button"
+            class="surah-main-btn"
+            tabindex={reader.sidebarOpen ? 0 : -1}
+            onclick={() => jumpToPage(h.startPage)}
+          >
+            <span class="num-pill" class:active>{h.id}</span>
+            <span class="row-main">
+              <span class="row-title">Хизб {h.id}</span>
+              <span class="row-sub">Джуз {h.juz} · {surah?.meaningRu || h.surahNameRu}</span>
+            </span>
+            <span class="surah-ar" dir="rtl" lang="ar">{SURAH_AR_HARAKAT[h.surahId - 1] ?? surah?.nameAr ?? ''}</span>
+          </button>
+          <button
+            type="button"
+            class="surah-play-btn"
+            class:playing={playingThisHizb}
+            tabindex={reader.sidebarOpen ? 0 : -1}
+            onclick={(e) => {
+              e.stopPropagation();
+              onPlayHizb(h.id);
+            }}
+            aria-label={playingThisHizb ? 'Пауза' : `Слушать хизб ${h.id}`}
+          >
+            <Icon name={playingThisHizb ? 'pause' : 'play'} size={12} />
+          </button>
+        </div>
       {/each}
     {:else}
       {#if favoriteItems().length === 0}
@@ -406,14 +499,21 @@
     align-items: center;
     justify-content: center;
     color: var(--text-2);
+    transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out), transform 180ms var(--ease-out);
   }
 
   .clear-btn:hover {
     background: var(--hover);
     color: var(--text);
+    transform: rotate(90deg);
+  }
+
+  .clear-btn:active {
+    transform: rotate(90deg) scale(0.86);
   }
 
   .tabs {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 2px;
@@ -428,7 +528,7 @@
     font-weight: 600;
     letter-spacing: 0.05em;
     color: var(--text-2);
-    transition: color 110ms var(--ease-out);
+    transition: color 160ms var(--ease-out);
   }
 
   .tab-btn:hover {
@@ -439,15 +539,18 @@
     color: var(--accent);
   }
 
-  .tab-btn.active::after {
-    content: '';
+  .tab-indicator {
     position: absolute;
-    left: 4px;
-    right: 4px;
+    left: 0;
     bottom: -1px;
     height: 2px;
     border-radius: 2px;
     background: var(--accent);
+    transition:
+      transform 260ms cubic-bezier(0.2, 1.08, 0.32, 1),
+      width 260ms cubic-bezier(0.2, 1.08, 0.32, 1);
+    will-change: transform, width;
+    pointer-events: none;
   }
 
   .list-scroll {
@@ -517,6 +620,49 @@
     font-size: 11px;
     color: var(--text-2);
     margin-top: 1px;
+  }
+
+  .surah-row {
+    padding: 0 6px 0 0;
+    gap: 4px;
+  }
+
+  .surah-main-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 4px 7px 8px;
+    text-align: left;
+  }
+
+  .surah-play-btn {
+    flex: 0 0 auto;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-2);
+    opacity: 0.55;
+    transition: opacity 110ms var(--ease-out), background-color 110ms var(--ease-out), color 110ms var(--ease-out);
+  }
+
+  .surah-row:hover .surah-play-btn,
+  .surah-play-btn.playing {
+    opacity: 1;
+  }
+
+  .surah-play-btn:hover,
+  .surah-play-btn.playing {
+    background: var(--accent-bg);
+    color: var(--accent);
+  }
+
+  .surah-play-btn:active {
+    transform: scale(0.86);
   }
 
   .surah-ar {

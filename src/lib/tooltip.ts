@@ -13,7 +13,7 @@ export interface TooltipOptions {
 }
 
 const COLD_DELAY_MS = 520;
-const WARM_DELAY_MS = 90;
+const WARM_DELAY_MS = 450;
 const WARM_WINDOW_MS = 350;
 
 let tooltipEl: HTMLDivElement | null = null;

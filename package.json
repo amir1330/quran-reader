@@ -7,12 +7,14 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "bun test",
     "tauri": "tauri",
     "fetch-data": "bun run scripts/fetch-quran-data.ts",
     "fetch-assets": "bun run scripts/fetch-quran-data.ts && bun run scripts/fetch-kuliev-latest.ts && bun run scripts/fetch-tafsir-saadi.ts && bun run scripts/fetch-mushaf-svg.ts && bun run scripts/fetch-tajweed-v4.ts"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.5.0"
+    "@tauri-apps/api": "^2.5.0",
+    "mpg123-decoder": "^1.0.3"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.3",

@@ -370,7 +370,7 @@ export function buildQuranSearchIndex(
 export async function buildQuranSearchIndexAsync(
   pages: PageVerse[][],
   translation: Record<string, string> | null,
-  tafsir: Record<string, string> | null,
+  tafsirStems: Record<string, number[]> | null,
   onReady?: (idx: QuranSearchIndex) => void
 ): Promise<QuranSearchIndex> {
   const verses: IndexedVerse[] = [];
@@ -378,6 +378,12 @@ export async function buildQuranSearchIndexAsync(
   const arWordMap = new Map<string, number[]>();
   const ruStemMap = new Map<string, number[]>();
   const tafsirStemMap = new Map<string, number[]>();
+
+  if (tafsirStems) {
+    for (const [stem, docs] of Object.entries(tafsirStems)) {
+      tafsirStemMap.set(stem, docs);
+    }
+  }
 
   let idx = 0;
   let sliceStart = performance.now();
@@ -388,7 +394,6 @@ export async function buildQuranSearchIndexAsync(
     for (const v of pages[pIdx]) {
       const key = `${v.s}:${v.a}`;
       const textRu = translation?.[key] ?? '';
-      const tafsirText = tafsir?.[key] ?? '';
       const arNorm = normalizeArabic(v.t, false);
       const arExpanded = normalizeArabic(v.t, true);
       const ruNorm = normalizeRussian(textRu);
@@ -405,7 +410,7 @@ export async function buildQuranSearchIndexAsync(
         arExpanded,
         textRu,
         ruNorm,
-        tafsirText,
+        tafsirText: '',
       };
       verses.push(entry);
       byKey.set(key, entry);
@@ -448,27 +453,6 @@ export async function buildQuranSearchIndexAsync(
     ruUniqueStems: Array.from(ruStemMap.keys()),
   };
   onReady?.(index);
-
-  // Enrich with Tafsir As-Saadi in non-blocking slices
-  if (tafsir) {
-    sliceStart = performance.now();
-    for (let i = 0; i < verses.length; i++) {
-      const tafsirText = verses[i].tafsirText;
-      if (tafsirText) {
-        const tNorm = normalizeRussian(tafsirText);
-        for (const w of tNorm.split(' ')) {
-          if (w.length < 3 || RU_STOP_WORDS.has(w)) continue;
-          const st = stemRussian(w);
-          if (st.length >= 3) addPosting(tafsirStemMap, st, i);
-        }
-      }
-      if ((i & 63) === 63 && performance.now() - sliceStart > 10) {
-        await yieldFrame();
-        sliceStart = performance.now();
-      }
-    }
-  }
-
   return index;
 }
 

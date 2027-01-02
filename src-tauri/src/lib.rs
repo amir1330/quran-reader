@@ -2,6 +2,11 @@ use std::fs;
 use std::path::PathBuf;
 use tauri::{Emitter, Manager};
 
+#[cfg(feature = "dhat-heap")]
+#[global_allocator]
+static ALLOC: dhat::Alloc = dhat::Alloc;
+
+#[inline]
 fn state_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
@@ -29,6 +34,7 @@ fn save_reader_state(app: tauri::AppHandle, json: String) -> Result<(), String> 
 }
 
 #[cfg(target_os = "linux")]
+#[inline]
 fn dms_colors_path() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
         let p = PathBuf::from(xdg).join("dms").join("dms-colors.json");
@@ -60,15 +66,31 @@ fn read_dms_colors() -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn start_dms_theme_watcher(app: &tauri::App) {
+    use std::io::Read;
+    use std::time::SystemTime;
+
     let handle = app.handle().clone();
     std::thread::spawn(move || {
-        let mut last_content = String::new();
+        // Resolve path once and reuse a single String buffer; check mtime first so idle ticks allocate 0 bytes.
+        let mut cached_path = dms_colors_path();
+        let mut last_mtime: Option<SystemTime> = None;
+        let mut buf = String::with_capacity(4096);
+
         loop {
-            if let Some(path) = dms_colors_path() {
-                if let Ok(content) = fs::read_to_string(&path) {
-                    if !content.is_empty() && content != last_content {
-                        last_content = content.clone();
-                        let _ = handle.emit("dms-theme-changed", content);
+            if cached_path.is_none() {
+                cached_path = dms_colors_path();
+            }
+            if let Some(ref path) = cached_path {
+                if let Ok(meta) = fs::metadata(path) {
+                    let mtime = meta.modified().ok();
+                    if mtime.is_some() && mtime != last_mtime {
+                        buf.clear();
+                        if let Ok(mut file) = fs::File::open(path) {
+                            if file.read_to_string(&mut buf).is_ok() && !buf.is_empty() {
+                                last_mtime = mtime;
+                                let _ = handle.emit("dms-theme-changed", buf.as_str());
+                            }
+                        }
                     }
                 }
             }
@@ -154,12 +176,58 @@ fn setup_linux_pinch_isolation(app: &tauri::App) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(feature = "dhat-heap")]
+    let dhat_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(dhat::Profiler::new_heap())));
+
+    #[cfg(all(target_os = "linux", feature = "cpu-profile"))]
+    let cpu_slot = std::sync::Arc::new(std::sync::Mutex::new(
+        pprof::ProfilerGuardBuilder::default()
+            .frequency(999)
+            .blocklist(&["libc", "libgcc", "pthread", "vdso"])
+            .build()
+            .ok(),
+    ));
+
+    #[cfg(feature = "dhat-heap")]
+    let dhat_for_timer = dhat_slot.clone();
+    #[cfg(all(target_os = "linux", feature = "cpu-profile"))]
+    let cpu_for_timer = cpu_slot.clone();
+
     tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(target_os = "linux")]
             {
                 setup_linux_pinch_isolation(app);
                 start_dms_theme_watcher(app);
+            }
+            if let Ok(secs_str) = std::env::var("MUSHAF_PROFILE_SECS") {
+                if let Ok(secs) = secs_str.parse::<u64>() {
+                    let handle = app.handle().clone();
+                    #[cfg(feature = "dhat-heap")]
+                    let dhat_t = dhat_for_timer.clone();
+                    #[cfg(all(target_os = "linux", feature = "cpu-profile"))]
+                    let cpu_t = cpu_for_timer.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(secs));
+                        #[cfg(all(target_os = "linux", feature = "cpu-profile"))]
+                        if let Ok(mut g) = cpu_t.lock() {
+                            if let Some(guard) = g.take() {
+                                if let Ok(report) = guard.report().build() {
+                                    let out_path = std::env::var("MUSHAF_FLAMEGRAPH_OUT")
+                                        .unwrap_or_else(|_| "flamegraph.svg".to_string());
+                                    if let Ok(file) = fs::File::create(&out_path) {
+                                        let _ = report.flamegraph(file);
+                                    }
+                                }
+                            }
+                        }
+                        #[cfg(feature = "dhat-heap")]
+                        if let Ok(mut d) = dhat_t.lock() {
+                            let _ = d.take();
+                        }
+                        handle.exit(0);
+                    });
+                }
             }
             Ok(())
         })

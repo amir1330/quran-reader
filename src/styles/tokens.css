@@ -51,10 +51,12 @@
   --r-control: 8px;
   --r-panel: 10px;
 
-  /* Rich exponential ease-out motion (snappy 140-185ms, velvety deceleration tail) */
+  /* Unified liquid motion tokens across all panels, modals, and scrims */
   --ease-out: cubic-bezier(0.19, 1, 0.22, 1);
   --dur-fast: 130ms;
-  --dur-med: 185ms;
+  --dur-med: 200ms;
+  --dur-panel: 240ms;
+  --dur-scrim: 200ms;
 }
 
 :root[data-theme='dark'] {

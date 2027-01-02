@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { loadRussianTranslation, loadTafsirSaadi } from '../lib/data';
+  import { loadRussianTranslation, loadSearchTafsirStems } from '../lib/data';
   import {
     buildQuranSearchIndexAsync,
     searchQuran,
@@ -33,9 +33,9 @@
     indexLoading = true;
     Promise.all([
       loadRussianTranslation().catch(() => null),
-      loadTafsirSaadi().catch(() => null),
-    ]).then(([tr, tafsir]) => {
-      buildQuranSearchIndexAsync(pages, tr, tafsir, (ready) => {
+      loadSearchTafsirStems().catch(() => null),
+    ]).then(([tr, tafsirStems]) => {
+      buildQuranSearchIndexAsync(pages, tr, tafsirStems, (ready) => {
         searchIndex = ready;
         indexLoading = false;
       });
@@ -311,7 +311,7 @@
     background: var(--scrim);
     opacity: 0;
     pointer-events: none;
-    transition: opacity 210ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: opacity var(--dur-scrim) var(--ease-out);
     will-change: opacity;
     backface-visibility: hidden;
   }
@@ -341,7 +341,7 @@
     border-radius: 0 0 14px 14px;
     transform: translate3d(0, calc(-100% - 18px), 0);
     pointer-events: none;
-    transition: transform 205ms var(--ease-out);
+    transition: transform var(--dur-panel) var(--ease-out);
     will-change: transform;
     backface-visibility: hidden;
   }

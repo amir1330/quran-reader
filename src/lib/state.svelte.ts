@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { ReciterId } from './audio-url';
 import {
   applyDmsCssVars,
   clearDmsCssVars,
@@ -21,6 +22,11 @@ declare global {
   }
 }
 
+export function isPhoneDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(window.AndroidTheme) || /Android|iPhone|iPod|Mobile/i.test(navigator.userAgent);
+}
+
 function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
@@ -32,13 +38,13 @@ class ReaderStore {
   dmsTheme = $state<DmsThemeFile | null>(null);
   zoom = $state(1);
   modalFontScale = $state(1);
-  immersive = $state(false);
   sidebarOpen = $state(false);
   sidebarTab = $state<SidebarTab>('surahs');
   settingsOpen = $state(false);
   favorites = $state<string[]>([]);
   showTranslation = $state(true);
   showTafsir = $state(true);
+  reciter = $state<ReciterId>('ayyoub');
   activeAyah = $state<ActiveAyah | null>(null);
   selectedAyahKey = $state<string | null>(null);
   hoveredAyahKey = $state<string | null>(null);
@@ -73,7 +79,7 @@ class ReaderStore {
           this.useDmsColors = parsed.useDmsColors;
         }
         if (typeof parsed.zoom === 'number' && parsed.zoom >= 0.7 && parsed.zoom <= 2.5) {
-          this.zoom = parsed.zoom;
+          this.zoom = isPhoneDevice() ? 1 : Math.max(1, parsed.zoom);
         }
         if (typeof parsed.modalFontScale === 'number' && parsed.modalFontScale >= 0.75 && parsed.modalFontScale <= 1.6) {
           this.modalFontScale = parsed.modalFontScale;
@@ -86,6 +92,9 @@ class ReaderStore {
         }
         if (typeof parsed.showTafsir === 'boolean') {
           this.showTafsir = parsed.showTafsir;
+        }
+        if (parsed.reciter === 'ayyoub' || parsed.reciter === 'husary') {
+          this.reciter = parsed.reciter;
         }
       } catch {
         // ignore
@@ -139,6 +148,7 @@ class ReaderStore {
         favorites: [...this.favorites],
         showTranslation: this.showTranslation,
         showTafsir: this.showTafsir,
+        reciter: this.reciter,
       };
       const json = JSON.stringify(payload);
       try {
@@ -244,7 +254,11 @@ class ReaderStore {
   }
 
   setZoom(next: number): void {
-    this.zoom = Math.max(0.75, Math.min(2.4, Math.round(next * 100) / 100));
+    if (isPhoneDevice()) {
+      this.zoom = 1;
+      return;
+    }
+    this.zoom = Math.max(1, Math.min(2.4, Math.round(next * 100) / 100));
     this.scheduleSave();
   }
 
@@ -275,12 +289,10 @@ class ReaderStore {
     this.scheduleSave();
   }
 
-  toggleImmersive(): void {
-    this.immersive = !this.immersive;
-    if (this.immersive) {
-      this.sidebarOpen = false;
-      this.settingsOpen = false;
-    }
+  setReciter(next: ReciterId): void {
+    if (this.reciter === next) return;
+    this.reciter = next;
+    this.scheduleSave();
   }
 
   toggleSidebar(): void {
@@ -313,6 +325,7 @@ class ReaderStore {
 
   closeAyah(): void {
     this.activeAyah = null;
+    this.selectedAyahKey = null;
   }
 
   showToast(message: string): void {
