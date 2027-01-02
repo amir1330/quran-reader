@@ -7,6 +7,7 @@ export interface DmsPalette {
   background?: string;
   surface?: string;
   surface_container?: string;
+  surface_container_lowest?: string;
   surface_container_low?: string;
   surface_container_high?: string;
   surface_container_highest?: string;
@@ -84,7 +85,12 @@ export function applyDmsCssVars(dms: DmsThemeFile, resolvedMode: 'light' | 'dark
 
   set('--canvas', c.surface_container_low ?? c.background);
   set('--surface', resolvedMode === 'dark' ? (c.surface_container_high ?? c.surface_container ?? c.surface) : (c.surface_container ?? c.surface));
-  set('--surface-elevated', c.surface_container_highest ?? c.surface_container_high ?? c.surface_container);
+  set(
+    '--surface-elevated',
+    resolvedMode === 'dark'
+      ? (c.surface_container_highest ?? c.surface_container_high ?? c.surface_container)
+      : (c.surface_container_lowest ?? c.background ?? c.surface)
+  );
   set('--edge', c.outline_variant);
   if (c.outline_variant) {
     s.setProperty('--edge-subtle', `color-mix(in srgb, ${c.outline_variant} 68%, transparent)`);
